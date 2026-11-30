@@ -88,6 +88,18 @@ export interface VideosData {
   updated_videos: number;
   metadata_batches: number;
   estimated_quota: number;
+  loaded_video_count: number;
+  youtube_total_videos: number | null;
+  has_older_videos: boolean;
+}
+
+export interface OlderVideosData {
+  loaded_count: number;
+  total_loaded: number;
+  youtube_total_videos: number | null;
+  has_older_videos: boolean;
+  estimated_quota: number;
+  history_exhausted: boolean;
 }
 
 export interface CommentItem {

@@ -9,13 +9,20 @@ from flask import Blueprint, current_app, g, request
 
 from ..auth_guard import login_required
 from ..extensions import db
-from ..repositories import comment_repo, job_repo, meta_repo, video_repo
+from ..repositories import (
+    comment_repo,
+    job_repo,
+    meta_repo,
+    monitored_video_repo,
+    video_repo,
+)
 from ..responses import fail, ok
 from ..services.jobs import submit_scan_job
 from ..services.youtube import (
     YouTubeServiceError,
-    fetch_channel_videos,
-    fetch_incremental_videos,
+    fetch_channel_videos_with_cursor,
+    fetch_incremental_videos_with_stats,
+    fetch_older_channel_videos,
     fetch_uploads_playlist_id,
     fetch_video_metadata,
 )
@@ -76,6 +83,31 @@ def _set_sync_timestamp(owner_channel_id: str, **extra: object) -> None:
     )
 
 
+def _history_state(metadata: dict[str, object], total_loaded: int) -> dict[str, object]:
+    next_page_token = str(metadata.get("history_next_page_token") or "")
+    exhausted = bool(metadata.get("history_exhausted")) or not next_page_token
+    source_total = metadata.get("youtube_total_videos")
+    return {
+        "loaded_video_count": total_loaded,
+        "youtube_total_videos": int(source_total) if source_total is not None else None,
+        "has_older_videos": not exhausted,
+    }
+
+
+def _refresh_target_ids(owner_channel_id: str, page: int, page_size: int) -> set[str]:
+    visible_ids = {
+        video.video_id
+        for video in video_repo.list_videos(owner_channel_id, page, page_size)
+    }
+    monitored_ids = {
+        row.video_id
+        for row in monitored_video_repo.list_active_monitored_videos_for_channel(
+            owner_channel_id
+        )
+    }
+    return visible_ids | monitored_ids
+
+
 def _serialize_video(
     video,
     *,
@@ -123,41 +155,70 @@ def list_videos():
     updated_videos = 0
     metadata_batches = 0
     estimated_quota = 0
+    metadata = meta_repo.get_video_sync_meta(owner_channel_id)
+    has_history_state = (
+        "history_next_page_token" in metadata or "history_exhausted" in metadata
+    )
 
-    if _needs_refresh(owner_channel_id, False):
+    if _needs_refresh(owner_channel_id, False) or (
+        existing_count > 0 and not has_history_state
+    ):
         try:
+            playlist_id_cached = bool(metadata.get("uploads_playlist_id"))
             playlist_id = _get_or_fetch_uploads_playlist_id(owner_channel_id, g.current_user.access_token)
-            videos = fetch_channel_videos(
+            result = fetch_channel_videos_with_cursor(
                 g.current_user.access_token,
                 max_videos=int(current_app.config.get("MAX_VIDEOS_PER_SYNC", 500)),
                 uploads_playlist_id=playlist_id,
             )
+            videos = result.videos
             synced_count = video_repo.bulk_upsert_videos(owner_channel_id, videos)
-            _set_sync_timestamp(owner_channel_id, last_full_sync_at=datetime.now(UTC).isoformat())
+            metadata = {
+                **metadata,
+                "last_full_sync_at": datetime.now(UTC).isoformat(),
+                "youtube_total_videos": result.total_results,
+            }
+            if not has_history_state or existing_count == 0:
+                metadata.update(
+                    {
+                        "history_next_page_token": result.next_page_token,
+                        "history_exhausted": not bool(result.next_page_token),
+                    }
+                )
+            _set_sync_timestamp(owner_channel_id, **metadata)
             sync_mode = "initial" if existing_count == 0 else "full_refresh"
             new_videos = len(videos) if existing_count == 0 else 0
             updated_videos = len(videos) if existing_count > 0 else 0
             metadata_batches = ceil(len(videos) / 50) if videos else 0
-            estimated_quota = 1 + metadata_batches
+            estimated_quota = (
+                (0 if playlist_id_cached else 1)
+                + result.pages_fetched
+                + metadata_batches
+            )
         except YouTubeServiceError as exc:
             return fail(exc.code, exc.message, exc.status)
     elif force_refresh:
         try:
+            playlist_id_cached = bool(metadata.get("uploads_playlist_id"))
             playlist_id = _get_or_fetch_uploads_playlist_id(owner_channel_id, g.current_user.access_token)
             known_video_ids = video_repo.get_video_ids(owner_channel_id)
-            new_video_items = fetch_incremental_videos(
+            incremental = fetch_incremental_videos_with_stats(
                 g.current_user.access_token,
                 playlist_id,
                 known_video_ids,
                 max_new_videos=int(current_app.config.get("MAX_NEW_VIDEOS_PER_SYNC", 100)),
                 max_pages=int(current_app.config.get("MAX_INCREMENTAL_PAGES", 10)),
-                include_details=False,
             )
+            new_video_items = incremental.videos
             new_video_ids = {item["video_id"] for item in new_video_items}
-            all_video_ids = known_video_ids | new_video_ids
+            refresh_ids = _refresh_target_ids(
+                owner_channel_id,
+                page,
+                page_size,
+            ) | new_video_ids
             refreshed_metadata = fetch_video_metadata(
                 g.current_user.access_token,
-                all_video_ids,
+                refresh_ids,
             )
             metadata_by_id = {item["video_id"]: item for item in refreshed_metadata}
             # Fallback agar playlist item baru tetap bisa disimpan jika detail API
@@ -167,13 +228,19 @@ def list_videos():
                 for item in new_video_items
             ]
             all_metadata.extend(
-                item for item in refreshed_metadata if item["video_id"] in known_video_ids
+                item for item in refreshed_metadata if item["video_id"] not in new_video_ids
             )
             synced_count = video_repo.bulk_upsert_videos(owner_channel_id, all_metadata)
             new_videos = len(new_video_items)
-            updated_videos = sum(1 for item in refreshed_metadata if item["video_id"] in known_video_ids)
-            metadata_batches = ceil(len(all_video_ids) / 50) if all_video_ids else 0
-            estimated_quota = 1 + metadata_batches
+            updated_videos = sum(
+                1 for item in refreshed_metadata if item["video_id"] not in new_video_ids
+            )
+            metadata_batches = ceil(len(refresh_ids) / 50) if refresh_ids else 0
+            estimated_quota = (
+                (0 if playlist_id_cached else 1)
+                + incremental.pages_fetched
+                + metadata_batches
+            )
             _set_sync_timestamp(owner_channel_id)
             sync_mode = "incremental"
         except YouTubeServiceError as exc:
@@ -185,6 +252,8 @@ def list_videos():
         page = total_pages
 
     videos = video_repo.list_videos(owner_channel_id, page, page_size)
+    metadata = meta_repo.get_video_sync_meta(owner_channel_id)
+    history = _history_state(metadata, total)
     video_ids = [video.video_id for video in videos]
     stored_counts = comment_repo.count_active_comments_by_video_ids(owner_channel_id, video_ids)
     scan_statuses = job_repo.get_latest_scan_statuses(owner_channel_id, video_ids)
@@ -209,6 +278,66 @@ def list_videos():
             "updated_videos": updated_videos,
             "metadata_batches": metadata_batches,
             "estimated_quota": estimated_quota,
+            **history,
+        }
+    )
+
+
+@bp.post("/load-older")
+@login_required
+def load_older_videos():
+    owner_channel_id = g.owner_channel_id
+    metadata = meta_repo.get_video_sync_meta(owner_channel_id)
+    playlist_id = str(metadata.get("uploads_playlist_id") or "")
+    page_token = str(metadata.get("history_next_page_token") or "")
+    if not playlist_id or not page_token or bool(metadata.get("history_exhausted")):
+        total = video_repo.count_videos(owner_channel_id)
+        return ok(
+            {
+                "loaded_count": 0,
+                "total_loaded": total,
+                "youtube_total_videos": metadata.get("youtube_total_videos"),
+                "has_older_videos": False,
+                "estimated_quota": 0,
+                "history_exhausted": True,
+            }
+        )
+
+    try:
+        result = fetch_older_channel_videos(
+            g.current_user.access_token,
+            playlist_id,
+            page_token,
+            max_videos=int(
+                current_app.config.get("MAX_OLDER_VIDEOS_PER_REQUEST", 100)
+            ),
+        )
+    except YouTubeServiceError as exc:
+        return fail(exc.code, exc.message, exc.status)
+
+    loaded_count = video_repo.bulk_upsert_videos(owner_channel_id, result.videos)
+    next_page_token = result.next_page_token
+    metadata = {
+        **metadata,
+        "history_next_page_token": next_page_token,
+        "history_exhausted": not bool(next_page_token),
+        "youtube_total_videos": result.total_results
+        if result.total_results is not None
+        else metadata.get("youtube_total_videos"),
+        "last_history_sync_at": datetime.now(UTC).isoformat(),
+    }
+    _set_sync_timestamp(owner_channel_id, **metadata)
+    total = video_repo.count_videos(owner_channel_id)
+    return ok(
+        {
+            "loaded_count": loaded_count,
+            "total_loaded": total,
+            "youtube_total_videos": metadata.get("youtube_total_videos"),
+            "has_older_videos": bool(next_page_token),
+            "estimated_quota": result.pages_fetched + ceil(len(result.videos) / 50)
+            if result.videos
+            else result.pages_fetched,
+            "history_exhausted": not bool(next_page_token),
         }
     )
 

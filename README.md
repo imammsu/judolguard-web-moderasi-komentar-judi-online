@@ -113,6 +113,10 @@ terpisah. Pengguna memilih video melalui `/pantau`; scheduler kemudian
 memeriksa video pilihan tersebut otomatis, mengambil komentar baru secara
 incremental, mengklasifikasikannya, dan mengirim ringkasan alert Telegram.
 
+Pada halaman daftar video, **Perbarui halaman** hanya memperbarui metadata video
+yang sedang tampil, video yang dipantau Sentinel, dan upload baru. Histori video
+di atas 500 item dapat diambil bertahap melalui tombol **Muat video lama**.
+
 ```env
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_BOT_USERNAME=

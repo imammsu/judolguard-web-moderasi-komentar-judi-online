@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.extensions import db
-from app.models import Comment, Job, Video
+from app.models import Comment, Job, MonitoredVideo, Video
+from app.repositories import meta_repo, user_repo
 from app.services.session_store import session_store
+from app.services.youtube import IncrementalVideoFetchResult, PlaylistVideoFetchResult
 
 
 def _authenticate(client, channel_id: str = "UC_VIDEO_OWNER") -> None:
@@ -49,7 +51,15 @@ def test_list_videos_fetches_and_persists_cache(client, app, monkeypatch):
         "app.blueprints.videos.fetch_uploads_playlist_id",
         lambda *args: "uploads-playlist-001",
     )
-    monkeypatch.setattr("app.blueprints.videos.fetch_channel_videos", lambda *args, **kwargs: videos)
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_channel_videos_with_cursor",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=videos,
+            next_page_token="older-token",
+            total_results=2,
+            pages_fetched=1,
+        ),
+    )
 
     response = client.get("/api/videos?page_size=1")
 
@@ -92,14 +102,22 @@ def test_list_videos_uses_fresh_database_cache(client, monkeypatch):
         "app.blueprints.videos.fetch_uploads_playlist_id",
         lambda *args: "uploads-playlist-cache",
     )
-    monkeypatch.setattr("app.blueprints.videos.fetch_channel_videos", lambda *args, **kwargs: videos)
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_channel_videos_with_cursor",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=videos,
+            next_page_token=None,
+            total_results=1,
+            pages_fetched=1,
+        ),
+    )
     first = client.get("/api/videos")
     assert first.status_code == 200
 
     def should_not_fetch(*args, **kwargs):
         raise AssertionError("YouTube API tidak boleh dipanggil untuk cache yang masih fresh")
 
-    monkeypatch.setattr("app.blueprints.videos.fetch_channel_videos", should_not_fetch)
+    monkeypatch.setattr("app.blueprints.videos.fetch_channel_videos_with_cursor", should_not_fetch)
     second = client.get("/api/videos")
 
     assert second.status_code == 200
@@ -133,8 +151,13 @@ def test_refresh_uses_incremental_sync_and_does_not_duplicate(client, app, monke
         lambda *args: "uploads-playlist-incremental",
     )
     monkeypatch.setattr(
-        "app.blueprints.videos.fetch_channel_videos",
-        lambda *args, **kwargs: [initial_video],
+        "app.blueprints.videos.fetch_channel_videos_with_cursor",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=[initial_video],
+            next_page_token=None,
+            total_results=1,
+            pages_fetched=1,
+        ),
     )
 
     initial = client.get("/api/videos")
@@ -144,12 +167,24 @@ def test_refresh_uses_incremental_sync_and_does_not_duplicate(client, app, monke
 
     def incremental(*args, **kwargs):
         calls.append(args[2])
-        return [new_video] if len(calls) == 1 else []
+        return IncrementalVideoFetchResult(
+            videos=[new_video] if len(calls) == 1 else [],
+            pages_fetched=1,
+        )
 
-    monkeypatch.setattr("app.blueprints.videos.fetch_incremental_videos", incremental)
+    monkeypatch.setattr("app.blueprints.videos.fetch_incremental_videos_with_stats", incremental)
+
+    def metadata(_token, video_ids):
+        items = []
+        if "old-video" in video_ids:
+            items.append(updated_old_video)
+        if "new-video" in video_ids:
+            items.append(new_video)
+        return items
+
     monkeypatch.setattr(
         "app.blueprints.videos.fetch_video_metadata",
-        lambda *args, **kwargs: [updated_old_video, new_video],
+        metadata,
     )
 
     refreshed = client.get("/api/videos?refresh=true")
@@ -176,6 +211,197 @@ def test_refresh_uses_incremental_sync_and_does_not_duplicate(client, app, monke
         assert stored_old.title == "Video Lama Diperbarui"
         assert stored_old.comment_count == 9
     assert stored_new is not None
+
+
+def test_refresh_updates_current_page_only(client, app, monkeypatch):
+    _authenticate(client, "UC_PAGE_REFRESH_OWNER")
+    videos = [
+        {
+            "video_id": "page-video-1",
+            "title": "Halaman 1",
+            "thumbnail_url": "",
+            "published_at": datetime(2026, 11, 20, tzinfo=UTC),
+            "comment_count": 1,
+        },
+        {
+            "video_id": "page-video-2",
+            "title": "Halaman 2",
+            "thumbnail_url": "",
+            "published_at": datetime(2026, 11, 19, tzinfo=UTC),
+            "comment_count": 2,
+        },
+    ]
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_uploads_playlist_id",
+        lambda *args: "uploads-playlist-page",
+    )
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_channel_videos_with_cursor",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=videos,
+            next_page_token=None,
+            total_results=2,
+            pages_fetched=1,
+        ),
+    )
+    client.get("/api/videos?page_size=1")
+
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_incremental_videos_with_stats",
+        lambda *args, **kwargs: IncrementalVideoFetchResult([], 1),
+    )
+    metadata_calls: list[set[str]] = []
+
+    def metadata(_token, video_ids):
+        ids = set(video_ids)
+        metadata_calls.append(ids)
+        return [
+            {
+                "video_id": video_id,
+                "title": f"Updated {video_id}",
+                "thumbnail_url": "",
+                "published_at": datetime(2026, 11, 20, tzinfo=UTC),
+                "comment_count": 99,
+            }
+            for video_id in ids
+        ]
+
+    monkeypatch.setattr("app.blueprints.videos.fetch_video_metadata", metadata)
+    response = client.get("/api/videos?page=1&page_size=1&refresh=true")
+
+    assert response.status_code == 200
+    assert metadata_calls == [{"page-video-1"}]
+    with app.app_context():
+        assert db.session.get(Video, "page-video-1").comment_count == 99
+        assert db.session.get(Video, "page-video-2").comment_count == 2
+
+
+def test_refresh_also_updates_video_monitored_outside_current_page(
+    client,
+    app,
+    monkeypatch,
+):
+    _authenticate(client, "UC_MONITORED_REFRESH_OWNER")
+    with app.app_context():
+        user = user_repo.upsert_user(
+            channel_id="UC_MONITORED_REFRESH_OWNER",
+            email="monitor@example.com",
+            refresh_token_plain="refresh-token",
+        )
+        db.session.add_all(
+            [
+                Video(
+                    video_id="visible-video",
+                    owner_channel_id=user.channel_id,
+                    title="Visible",
+                    published_at=datetime(2026, 11, 20, tzinfo=UTC),
+                    comment_count=1,
+                    last_fetched_at=datetime.now(UTC),
+                ),
+                Video(
+                    video_id="monitored-video",
+                    owner_channel_id=user.channel_id,
+                    title="Monitored",
+                    published_at=datetime(2026, 11, 19, tzinfo=UTC),
+                    comment_count=2,
+                    last_fetched_at=datetime.now(UTC),
+                ),
+                MonitoredVideo(
+                    user_id=user.id,
+                    video_id="monitored-video",
+                    active=True,
+                ),
+            ]
+        )
+        db.session.commit()
+        meta_repo.set_video_sync_meta(
+            user.channel_id,
+            {
+                "uploads_playlist_id": "uploads-playlist-monitored",
+                "history_exhausted": True,
+                "youtube_total_videos": 2,
+            },
+        )
+
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_incremental_videos_with_stats",
+        lambda *args, **kwargs: IncrementalVideoFetchResult([], 1),
+    )
+    metadata_calls: list[set[str]] = []
+
+    def metadata(_token, video_ids):
+        ids = set(video_ids)
+        metadata_calls.append(ids)
+        return [
+            {
+                "video_id": video_id,
+                "title": f"Updated {video_id}",
+                "thumbnail_url": "",
+                "published_at": datetime(2026, 11, 20, tzinfo=UTC),
+                "comment_count": 77,
+            }
+            for video_id in ids
+        ]
+
+    monkeypatch.setattr("app.blueprints.videos.fetch_video_metadata", metadata)
+    response = client.get("/api/videos?page=1&page_size=1&refresh=true")
+
+    assert response.status_code == 200
+    assert metadata_calls == [{"visible-video", "monitored-video"}]
+    with app.app_context():
+        assert db.session.get(Video, "monitored-video").comment_count == 77
+
+
+def test_load_older_videos_uses_cursor_and_updates_catalog(client, app, monkeypatch):
+    _authenticate(client, "UC_OLDER_OWNER")
+    initial = {
+        "video_id": "newest-video",
+        "title": "Terbaru",
+        "thumbnail_url": "",
+        "published_at": datetime(2026, 11, 20, tzinfo=UTC),
+        "comment_count": 1,
+    }
+    older = {
+        "video_id": "older-video",
+        "title": "Lama",
+        "thumbnail_url": "",
+        "published_at": datetime(2026, 1, 1, tzinfo=UTC),
+        "comment_count": 4,
+    }
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_uploads_playlist_id",
+        lambda *args: "uploads-playlist-older",
+    )
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_channel_videos_with_cursor",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=[initial],
+            next_page_token="history-token",
+            total_results=2,
+            pages_fetched=1,
+        ),
+    )
+    initial_response = client.get("/api/videos")
+    assert initial_response.status_code == 200
+    assert initial_response.get_json()["data"]["has_older_videos"] is True
+
+    monkeypatch.setattr(
+        "app.blueprints.videos.fetch_older_channel_videos",
+        lambda *args, **kwargs: PlaylistVideoFetchResult(
+            videos=[older],
+            next_page_token=None,
+            total_results=2,
+            pages_fetched=1,
+        ),
+    )
+    loaded = client.post("/api/videos/load-older")
+    assert loaded.status_code == 200
+    data = loaded.get_json()["data"]
+    assert data["loaded_count"] == 1
+    assert data["total_loaded"] == 2
+    assert data["has_older_videos"] is False
+    with app.app_context():
+        assert db.session.get(Video, "older-video") is not None
 
 
 def test_video_counts_keep_youtube_total_and_count_active_local_comments(client, app):
@@ -227,6 +453,10 @@ def test_video_counts_keep_youtube_total_and_count_active_local_comments(client,
             )
         )
         db.session.commit()
+        meta_repo.set_video_sync_meta(
+            "UC_COUNT_OWNER",
+            {"history_exhausted": True, "youtube_total_videos": 1},
+        )
 
     response = client.get("/api/videos")
     assert response.status_code == 200

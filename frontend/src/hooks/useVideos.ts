@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '../api/client';
-import type { VideosData } from '../types/api';
+import type { OlderVideosData, VideosData } from '../types/api';
 
 export function useVideos(page: number, pageSize = 12, enabled = true) {
   const queryClient = useQueryClient();
@@ -21,5 +21,11 @@ export function useVideos(page: number, pageSize = 12, enabled = true) {
     return data;
   };
 
-  return { ...query, refresh };
+  const loadOlder = async () => {
+    const data = await api.post<OlderVideosData>('/api/videos/load-older');
+    await queryClient.invalidateQueries({ queryKey: ['videos'] });
+    return data;
+  };
+
+  return { ...query, refresh, loadOlder };
 }

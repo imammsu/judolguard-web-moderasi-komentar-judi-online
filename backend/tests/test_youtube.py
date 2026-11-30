@@ -62,6 +62,96 @@ def test_incremental_sync_stops_at_known_video_and_details_only_new_video(monkey
     assert responses == []
 
 
+def test_playlist_cursor_returns_next_page_and_total_results(monkeypatch):
+    calls: list[dict] = []
+    responses = [
+        {
+            "items": [
+                {
+                    "snippet": {
+                        "title": "Video Terbaru",
+                        "publishedAt": "2026-11-20T10:00:00Z",
+                        "resourceId": {"videoId": "video-1"},
+                    }
+                }
+            ],
+            "nextPageToken": "older-token",
+            "pageInfo": {"totalResults": 1001},
+        },
+        {
+            "items": [
+                {
+                    "id": "video-1",
+                    "snippet": {"title": "Video Terbaru"},
+                    "statistics": {"commentCount": "8"},
+                }
+            ]
+        },
+    ]
+
+    def fake_get(endpoint: str, access_token: str, params: dict):
+        calls.append(params)
+        return responses.pop(0)
+
+    monkeypatch.setattr(youtube, "_get", fake_get)
+    result = youtube.fetch_channel_videos_with_cursor(
+        "access-token",
+        max_videos=1,
+        uploads_playlist_id="uploads-playlist",
+    )
+
+    assert [video["video_id"] for video in result.videos] == ["video-1"]
+    assert result.next_page_token == "older-token"
+    assert result.total_results == 1001
+    assert result.pages_fetched == 1
+    assert calls[0]["maxResults"] == 1
+
+
+def test_fetch_older_videos_uses_cursor_and_returns_next_cursor(monkeypatch):
+    responses = [
+        {
+            "items": [
+                {
+                    "snippet": {
+                        "title": "Video Lama",
+                        "publishedAt": "2026-01-01T10:00:00Z",
+                        "resourceId": {"videoId": "older-video"},
+                    }
+                }
+            ],
+            "nextPageToken": "next-older-token",
+            "pageInfo": {"totalResults": 1001},
+        },
+        {
+            "items": [
+                {
+                    "id": "older-video",
+                    "snippet": {"title": "Video Lama"},
+                    "statistics": {"commentCount": "5"},
+                }
+            ]
+        },
+    ]
+    calls: list[dict] = []
+
+    def fake_get(endpoint: str, access_token: str, params: dict):
+        calls.append(params)
+        return responses.pop(0)
+
+    monkeypatch.setattr(youtube, "_get", fake_get)
+    result = youtube.fetch_older_channel_videos(
+        "access-token",
+        "uploads-playlist",
+        "history-token",
+        max_videos=1,
+    )
+
+    assert result.videos[0]["video_id"] == "older-video"
+    assert result.videos[0]["comment_count"] == 5
+    assert result.next_page_token == "next-older-token"
+    assert calls[0]["pageToken"] == "history-token"
+
+
 def test_comment_fetch_stops_at_existing_comment(monkeypatch):
     calls: list[tuple[str, dict]] = []
     responses = [

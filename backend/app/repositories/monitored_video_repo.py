@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 
 from ..extensions import db
-from ..models import MonitoredVideo
+from ..models import MonitoredVideo, User
 
 
 def get_monitored_video(user_id: int, video_id: str) -> MonitoredVideo | None:
@@ -39,6 +39,21 @@ def list_active_monitored_videos(user_id: int) -> list[MonitoredVideo]:
         select(MonitoredVideo)
         .where(
             MonitoredVideo.user_id == user_id,
+            MonitoredVideo.active.is_(True),
+        )
+        .order_by(MonitoredVideo.created_at.asc(), MonitoredVideo.video_id.asc())
+    )
+    return list(db.session.scalars(statement))
+
+
+def list_active_monitored_videos_for_channel(
+    owner_channel_id: str,
+) -> list[MonitoredVideo]:
+    statement = (
+        select(MonitoredVideo)
+        .join(User, User.id == MonitoredVideo.user_id)
+        .where(
+            User.channel_id == owner_channel_id,
             MonitoredVideo.active.is_(True),
         )
         .order_by(MonitoredVideo.created_at.asc(), MonitoredVideo.video_id.asc())

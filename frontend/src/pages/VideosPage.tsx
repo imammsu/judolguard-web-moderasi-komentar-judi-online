@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   LogOut,
   MessageSquare,
+  Download,
   RefreshCw,
   ShieldCheck,
   Video,
@@ -166,8 +167,17 @@ function VideoSkeleton() {
 function VideoLibrary() {
   const [page, setPage] = useState(1);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const { data, error, isLoading, isFetching, refetch, refresh: refreshVideos } = useVideos(page, 12);
+  const {
+    data,
+    error,
+    isLoading,
+    isFetching,
+    refetch,
+    refresh: refreshVideos,
+    loadOlder,
+  } = useVideos(page, 12);
 
   const refreshList = async () => {
     setRefreshError(null);
@@ -178,6 +188,18 @@ function VideoLibrary() {
       setRefreshError(error instanceof Error ? error.message : 'Daftar video gagal diperbarui.');
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const loadOlderVideos = async () => {
+    setRefreshError(null);
+    setIsLoadingOlder(true);
+    try {
+      await loadOlder();
+    } catch (error) {
+      setRefreshError(error instanceof Error ? error.message : 'Video lama gagal dimuat.');
+    } finally {
+      setIsLoadingOlder(false);
     }
   };
 
@@ -228,15 +250,26 @@ function VideoLibrary() {
             Video tersimpan sebagai cache. Komentar belum diambil pada tahap ini.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void refreshList()}
-          disabled={isFetching || isRefreshing}
-          className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <RefreshCw className={`h-4 w-4 ${isFetching || isRefreshing ? 'animate-spin' : ''}`} />
-          {isFetching || isRefreshing ? 'Memperbarui…' : 'Perbarui daftar'}
-        </button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => void loadOlderVideos()}
+            disabled={isFetching || isRefreshing || isLoadingOlder || !data?.has_older_videos}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Download className={`h-4 w-4 ${isLoadingOlder ? 'animate-bounce' : ''}`} />
+            {isLoadingOlder ? 'Memuat video lama…' : 'Muat video lama'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void refreshList()}
+            disabled={isFetching || isRefreshing || isLoadingOlder}
+            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${isFetching || isRefreshing ? 'animate-spin' : ''}`} />
+            {isFetching || isRefreshing ? 'Memperbarui…' : 'Perbarui halaman'}
+          </button>
+        </div>
       </div>
 
       {refreshError && (
@@ -244,6 +277,14 @@ function VideoLibrary() {
           {refreshError}
         </div>
       )}
+      {data?.sync_mode === 'initial' &&
+        data.has_older_videos &&
+        data.loaded_video_count >= 500 && (
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
+            Sinkronisasi awal menampilkan 500 video terbaru. Untuk menampilkan video yang lebih lama,
+            klik tombol <span className="font-semibold">Muat video lama</span>.
+          </div>
+        )}
       {data?.sync_mode === 'incremental' && (
         <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800">
           {data.new_videos > 0
@@ -251,6 +292,18 @@ function VideoLibrary() {
             : 'Tidak ada video baru.'}{' '}
           {formatNumber(data.updated_videos)} metadata video diperbarui. Estimasi penggunaan API:{' '}
           {formatNumber(data.estimated_quota)} request.
+        </div>
+      )}
+
+      {data && (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+          Menampilkan <span className="font-semibold text-slate-900">{formatNumber(data.loaded_video_count)}</span>
+          {data.youtube_total_videos !== null
+            ? ` dari ${formatNumber(data.youtube_total_videos)} video channel.`
+            : ' video yang sudah dimuat dari channel.'}{' '}
+          {data.has_older_videos
+            ? 'Muat video lama untuk mengambil histori berikutnya.'
+            : 'Seluruh histori video sudah dimuat.'}
         </div>
       )}
 

@@ -136,6 +136,20 @@ class CommentFetchResult:
     stopped_on_existing: bool
 
 
+@dataclass(frozen=True)
+class PlaylistVideoFetchResult:
+    videos: list[dict[str, Any]]
+    next_page_token: str | None
+    total_results: int | None
+    pages_fetched: int
+
+
+@dataclass(frozen=True)
+class IncrementalVideoFetchResult:
+    videos: list[dict[str, Any]]
+    pages_fetched: int
+
+
 def _comment_from_thread(item: dict[str, Any]) -> dict[str, Any] | None:
     thread_snippet = item.get("snippet") or {}
     top_level = thread_snippet.get("topLevelComment") or {}
@@ -278,32 +292,78 @@ def _fetch_playlist_items(
     uploads_playlist_id: str,
     max_videos: int,
 ) -> list[dict[str, Any]]:
+    return _fetch_playlist_items_with_cursor(
+        access_token,
+        uploads_playlist_id,
+        max_videos=max_videos,
+    ).videos
+
+
+def _fetch_playlist_page(
+    access_token: str,
+    uploads_playlist_id: str,
+    *,
+    page_token: str | None = None,
+    max_results: int = PLAYLIST_PAGE_SIZE,
+) -> tuple[list[dict[str, Any]], str | None, int | None]:
+    params: dict[str, Any] = {
+        "part": "snippet",
+        "playlistId": uploads_playlist_id,
+        "maxResults": min(PLAYLIST_PAGE_SIZE, max_results),
+        "fields": (
+            "nextPageToken,pageInfo/totalResults,"
+            "items(snippet(title,publishedAt,resourceId/videoId,thumbnails))"
+        ),
+    }
+    if page_token:
+        params["pageToken"] = page_token
+    payload = _get("playlistItems", access_token, params)
+    videos = [
+        video
+        for item in payload.get("items") or []
+        if (video := _playlist_item_to_video(item)) is not None
+    ]
+    raw_total = (payload.get("pageInfo") or {}).get("totalResults")
+    total_results = int(raw_total) if raw_total is not None else None
+    return videos, payload.get("nextPageToken"), total_results
+
+
+def _fetch_playlist_items_with_cursor(
+    access_token: str,
+    uploads_playlist_id: str,
+    *,
+    max_videos: int,
+    page_token: str | None = None,
+) -> PlaylistVideoFetchResult:
     items: list[dict[str, Any]] = []
-    page_token: str | None = None
+    next_page_token = page_token
+    total_results: int | None = None
+    pages_fetched = 0
 
     while len(items) < max_videos:
-        params: dict[str, Any] = {
-            "part": "snippet",
-            "playlistId": uploads_playlist_id,
-            "maxResults": min(PLAYLIST_PAGE_SIZE, max_videos - len(items)),
-        }
-        if page_token:
-            params["pageToken"] = page_token
-
-        payload = _get("playlistItems", access_token, params)
-        for item in payload.get("items") or []:
-            video = _playlist_item_to_video(item)
-            if video is None:
-                continue
+        page_items, next_page_token, page_total = _fetch_playlist_page(
+            access_token,
+            uploads_playlist_id,
+            page_token=next_page_token,
+            max_results=max_videos - len(items),
+        )
+        pages_fetched += 1
+        if page_total is not None:
+            total_results = page_total
+        for video in page_items:
             items.append(video)
             if len(items) >= max_videos:
                 break
 
-        page_token = payload.get("nextPageToken")
-        if not page_token:
+        if not next_page_token:
             break
 
-    return items
+    return PlaylistVideoFetchResult(
+        videos=items,
+        next_page_token=next_page_token,
+        total_results=total_results,
+        pages_fetched=pages_fetched,
+    )
 
 
 def _fetch_new_playlist_items(
@@ -313,26 +373,38 @@ def _fetch_new_playlist_items(
     max_new_videos: int,
     max_pages: int,
 ) -> list[dict[str, Any]]:
+    return _fetch_new_playlist_items_with_stats(
+        access_token,
+        uploads_playlist_id,
+        known_video_ids,
+        max_new_videos=max_new_videos,
+        max_pages=max_pages,
+    ).videos
+
+
+def _fetch_new_playlist_items_with_stats(
+    access_token: str,
+    uploads_playlist_id: str,
+    known_video_ids: set[str],
+    *,
+    max_new_videos: int,
+    max_pages: int,
+) -> IncrementalVideoFetchResult:
     """Ambil item terbaru sampai menemukan video yang sudah ada di database."""
     new_items: list[dict[str, Any]] = []
     seen_new_ids: set[str] = set()
     page_token: str | None = None
+    pages_fetched = 0
 
     for _ in range(max_pages):
-        params: dict[str, Any] = {
-            "part": "snippet",
-            "playlistId": uploads_playlist_id,
-            "maxResults": PLAYLIST_PAGE_SIZE,
-        }
-        if page_token:
-            params["pageToken"] = page_token
-
-        payload = _get("playlistItems", access_token, params)
+        page_items, next_page_token, _total_results = _fetch_playlist_page(
+            access_token,
+            uploads_playlist_id,
+            page_token=page_token,
+        )
+        pages_fetched += 1
         encountered_known_video = False
-        for item in payload.get("items") or []:
-            video = _playlist_item_to_video(item)
-            if video is None:
-                continue
+        for video in page_items:
             video_id = video["video_id"]
             if video_id in known_video_ids:
                 encountered_known_video = True
@@ -345,11 +417,14 @@ def _fetch_new_playlist_items(
 
         if encountered_known_video or len(new_items) >= max_new_videos:
             break
-        page_token = payload.get("nextPageToken")
-        if not page_token:
+        page_token = next_page_token
+        if not next_page_token:
             break
 
-    return new_items
+    return IncrementalVideoFetchResult(
+        videos=new_items,
+        pages_fetched=pages_fetched,
+    )
 
 
 def _fetch_video_details(access_token: str, video_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -424,6 +499,77 @@ def fetch_channel_videos(
     return _merge_video_details(playlist_items, details)
 
 
+def fetch_channel_videos_with_cursor(
+    access_token: str,
+    max_videos: int = 500,
+    uploads_playlist_id: str | None = None,
+) -> PlaylistVideoFetchResult:
+    """Ambil video awal beserta cursor untuk melanjutkan histori playlist."""
+    if not access_token:
+        raise YouTubeServiceError(
+            "youtube_unauthorized",
+            "Token YouTube tidak tersedia. Silakan login kembali.",
+            401,
+        )
+    if max_videos < 1:
+        return PlaylistVideoFetchResult([], None, None, 0)
+
+    uploads_playlist_id = uploads_playlist_id or _fetch_uploads_playlist_id(access_token)
+    result = _fetch_playlist_items_with_cursor(
+        access_token,
+        uploads_playlist_id,
+        max_videos=max_videos,
+    )
+    if not result.videos:
+        return result
+    details = _fetch_video_details(
+        access_token,
+        [item["video_id"] for item in result.videos],
+    )
+    return PlaylistVideoFetchResult(
+        videos=_merge_video_details(result.videos, details),
+        next_page_token=result.next_page_token,
+        total_results=result.total_results,
+        pages_fetched=result.pages_fetched,
+    )
+
+
+def fetch_older_channel_videos(
+    access_token: str,
+    uploads_playlist_id: str,
+    page_token: str,
+    max_videos: int = 100,
+) -> PlaylistVideoFetchResult:
+    """Ambil batch histori berikutnya dari cursor playlist yang tersimpan."""
+    if not access_token:
+        raise YouTubeServiceError(
+            "youtube_unauthorized",
+            "Token YouTube tidak tersedia. Silakan login kembali.",
+            401,
+        )
+    if not uploads_playlist_id or not page_token or max_videos < 1:
+        return PlaylistVideoFetchResult([], None, None, 0)
+
+    result = _fetch_playlist_items_with_cursor(
+        access_token,
+        uploads_playlist_id,
+        max_videos=max_videos,
+        page_token=page_token,
+    )
+    if not result.videos:
+        return result
+    details = _fetch_video_details(
+        access_token,
+        [item["video_id"] for item in result.videos],
+    )
+    return PlaylistVideoFetchResult(
+        videos=_merge_video_details(result.videos, details),
+        next_page_token=result.next_page_token,
+        total_results=result.total_results,
+        pages_fetched=result.pages_fetched,
+    )
+
+
 def fetch_incremental_videos(
     access_token: str,
     uploads_playlist_id: str,
@@ -456,6 +602,31 @@ def fetch_incremental_videos(
 
     details = _fetch_video_details(access_token, [item["video_id"] for item in playlist_items])
     return _merge_video_details(playlist_items, details)
+
+
+def fetch_incremental_videos_with_stats(
+    access_token: str,
+    uploads_playlist_id: str,
+    known_video_ids: set[str],
+    max_new_videos: int = 100,
+    max_pages: int = 10,
+) -> IncrementalVideoFetchResult:
+    """Ambil video baru dan jumlah halaman playlist yang diperiksa."""
+    if not access_token:
+        raise YouTubeServiceError(
+            "youtube_unauthorized",
+            "Token YouTube tidak tersedia. Silakan login kembali.",
+            401,
+        )
+    if not uploads_playlist_id or max_new_videos < 1 or max_pages < 1:
+        return IncrementalVideoFetchResult([], 0)
+    return _fetch_new_playlist_items_with_stats(
+        access_token,
+        uploads_playlist_id,
+        known_video_ids,
+        max_new_videos=max_new_videos,
+        max_pages=max_pages,
+    )
 
 
 def fetch_video_metadata(

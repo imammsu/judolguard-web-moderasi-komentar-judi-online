@@ -94,6 +94,13 @@ Semua command hanya mengakses data milik `user_id` yang terhubung ke `chat_id` p
 - Estimasi unit API per siklus dicatat. Jika terjadi error `quotaExceeded`, patroli dijeda sampai kuota direset (tengah malam Pacific Time).
 - Batas laju pengiriman pesan per pengguna diterapkan agar tidak melampaui batas Telegram.
 
+### FR-8 Sinkronisasi katalog video
+
+- Saat login pertama atau katalog kosong, sistem memuat maksimal 500 video terbaru secara otomatis.
+- Tombol **Perbarui halaman** hanya memperbarui metadata video pada halaman aktif, video yang sedang dipantau Sentinel, dan upload baru.
+- Tombol **Muat video lama** mengambil histori playlist secara bertahap menggunakan cursor, maksimal 100 video per klik.
+- Pagination katalog membaca cache database dan tidak memanggil YouTube API.
+
 ## 6. Kebutuhan Non-Fungsional
 
 - **Keamanan**: refresh token terenkripsi, token pairing sekali pakai dan berumur pendek, token bot dan kunci enkripsi di environment variable, setiap aksi diverifikasi terhadap `chat_id`.
