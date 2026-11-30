@@ -11,6 +11,7 @@ import {
 import { LandingCtx } from '../components/landing/ctx';
 import { LandingHero, LandingNav } from '../components/landing/HeroSection';
 import '../components/landing/judol-landing.css';
+import '../components/landing/landing-demos.css';
 import { PALETTES, PaintCtx, useReducedMotion } from '../components/landing/meadow-canvas';
 import { useAuth } from '../hooks/useAuth';
 import { useAppearance } from '../theme/useAppearance';

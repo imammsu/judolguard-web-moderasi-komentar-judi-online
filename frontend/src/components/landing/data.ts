@@ -148,7 +148,7 @@ export const CHAT_PRESETS: ChatPreset[] = [
   {
     id: 'keywords',
     label: 'Situs paling sering muncul?',
-    question: 'Nama situs judol apa yang paling banyak muncul minggu ini?',
+    question: 'Nama situs judol apa yang paling sering muncul?',
     summaryLabel: 'Rekap Nama Situs & Kata Spam',
     answerTitle: 'Nama Situs yang Paling Sering Dipromosikan Spammer',
     rows: [
@@ -176,16 +176,16 @@ export const CHAT_PRESETS: ChatPreset[] = [
     summaryLabel: 'Perbandingan Antar Video',
     answerTitle: 'Video dengan Jumlah Komentar Judol Terbanyak',
     rows: [
-      { col1: 'Vlog Kuliner Malam Jogja', col2: '1.240 total komentar', badge: '42 komentar judol' },
-      { col1: 'Rakit PC Gaming 8 Jutaan', col2: '980 total komentar', badge: '29 komentar judol' },
-      { col1: 'Tips Edit Video di Laptop', col2: '610 total komentar', badge: '11 komentar judol' },
+      { col1: 'Vlog Kuliner Malam Jogja', col2: 'Video channel Anda', badge: '42 komentar judol' },
+      { col1: 'Rakit PC Gaming 8 Jutaan', col2: 'Video channel Anda', badge: '29 komentar judol' },
+      { col1: 'Tips Edit Video di Laptop', col2: 'Video channel Anda', badge: '11 komentar judol' },
     ],
   },
 ];
 
 export interface PlatformTourTab {
   label: string;
-  kind: 'scan' | 'review' | 'keywords' | 'chatbot';
+  kind: 'videos' | 'scan' | 'review' | 'keywords' | 'chatbot' | 'sentinel';
   icon: string;
   title: string;
   points: { title: string; text: string }[];
@@ -193,27 +193,47 @@ export interface PlatformTourTab {
 
 export const PLATFORM_TABS: PlatformTourTab[] = [
   {
-    label: '1. Pilih & Scan Video',
-    kind: 'scan',
-    icon: 'bolt',
-    title: 'Pilih video channel Anda,\npindai ratusan komentar seketika.',
+    label: '1. Daftar Video',
+    kind: 'videos',
+    icon: 'youtube',
+    title: 'Sinkronkan channel,\npilih video yang ingin diperiksa.',
     points: [
       {
         title: 'Daftar video langsung dari channel YouTube Anda',
         text: 'Menampilkan judul, thumbnail, tanggal tayang, dan jumlah komentar dari setiap video di channel Anda.',
       },
       {
-        title: 'Pindai komentar hanya pada video yang Anda pilih',
-        text: 'Klik tombol Scan saat Anda ingin memeriksa video tertentu sehingga pemakaian kuota tetap hemat.',
+        title: '500 video terbaru dimuat lebih dulu',
+        text: 'Jika histori video masih tersedia, gunakan Muat video lama untuk mengambil halaman berikutnya.',
       },
       {
-        title: 'Proses cepat untuk ribuan komentar',
-        text: 'Seluruh komentar diambil dan langsung dikelompokkan dalam hitungan detik.',
+        title: 'Komentar belum diambil pada tahap ini',
+        text: 'Pilih video untuk membuka detail dan menjalankan scan sesuai kebutuhan Anda.',
       },
     ],
   },
   {
-    label: '2. Review 3 Zona & Reject',
+    label: '2. Detail & Scan',
+    kind: 'scan',
+    icon: 'bolt',
+    title: 'Scan komentar terbaru,\nlalu lanjutkan histori lama.',
+    points: [
+      {
+        title: 'Scan hanya pada video yang dipilih',
+        text: 'Buka detail video dan pilih Scan komentar terbaru saat Anda ingin memeriksa komentar.',
+      },
+      {
+        title: 'Tersedia Scan komentar lama',
+        text: 'Jika masih ada histori komentar, lanjutkan proses tanpa mengulang dari awal.',
+      },
+      {
+        title: 'Hasil diproses di latar belakang',
+        text: 'Status scan menunjukkan antrean, proses berjalan, selesai, atau gagal sebelum hasil ditinjau.',
+      },
+    ],
+  },
+  {
+    label: '3. Review Komentar',
     kind: 'review',
     icon: 'shield',
     title: 'AI memberi rekomendasi,\nAnda yang memegang keputusan.',
@@ -223,8 +243,8 @@ export const PLATFORM_TABS: PlatformTourTab[] = [
         text: 'Komentar dibagi menjadi Judol, Perlu Review (ragu-ragu), dan Bukan Judol agar komentar penonton asli tetap aman.',
       },
       {
-        title: 'Koreksi label dengan satu klik',
-        text: 'Jika ada komentar yang ingin Anda ubah kategorinya, cukup klik tombol koreksi sebelum melakukan reject.',
+        title: 'Filter zona, pencarian, dan urutkan skor',
+        text: 'Saring komentar berdasarkan zona, status moderasi, skor tertinggi, atau cari kata tertentu dengan cepat.',
       },
       {
         title: 'Reject massal setelah konfirmasi Anda',
@@ -233,14 +253,14 @@ export const PLATFORM_TABS: PlatformTourTab[] = [
     ],
   },
   {
-    label: '3. Kata Kunci Blokir',
+    label: '4. Kata Kunci Blokir',
     kind: 'keywords',
     icon: 'tag',
     title: 'Salin daftar nama situs spam\nke YouTube Studio.',
     points: [
       {
-        title: 'Kumpulkan nama situs & istilah judol otomatis',
-        text: 'AI merangkum nama-nama situs dan kata promosi yang paling sering dipakai spammer di video Anda.',
+        title: 'Ekstrak setelah scan selesai',
+        text: 'Setelah komentar Judol tersedia, AI merangkum nama situs dan kata promosi yang sering muncul.',
       },
       {
         title: 'Sesuai dengan kata yang benar-benar muncul',
@@ -253,7 +273,7 @@ export const PLATFORM_TABS: PlatformTourTab[] = [
     ],
   },
   {
-    label: '4. Chatbot Analisis Spam',
+    label: '5. Chatbot Analisis Spam',
     kind: 'chatbot',
     icon: 'chat',
     title: 'Tanya pola pelaku spam\ntanpa cek manual satu-satu.',
@@ -267,8 +287,28 @@ export const PLATFORM_TABS: PlatformTourTab[] = [
         text: 'Klik topik pertanyaan populer atau ketik pertanyaan Anda sendiri dalam bahasa sehari-hari.',
       },
       {
-        title: 'Jawaban akurat dari data komentar channel Anda',
-        text: 'Seluruh angka dan daftar akun dihitung langsung dari hasil pemindaian video di channel Anda sendiri.',
+        title: 'Jawaban ringkas dari data komentar channel Anda',
+        text: 'Jawaban disusun dari hasil analisis yang sudah tersimpan di channel Anda, bukan dari tebakan umum.',
+      },
+    ],
+  },
+  {
+    label: '6. Pantau via Telegram',
+    kind: 'sentinel',
+    icon: 'clock',
+    title: 'Tetap mendapat kabar saat\nkomentar baru muncul.',
+    points: [
+      {
+        title: 'Pilih video yang ingin dipantau',
+        text: 'Tentukan video tertentu dari Telegram agar Sentinel fokus pada video yang memang penting bagi Anda.',
+      },
+      {
+        title: 'Terima ringkasan komentar berisiko',
+        text: 'Sentinel memeriksa komentar baru secara berkala dan mengirimkan notifikasi ketika ada pola yang perlu diperhatikan.',
+      },
+      {
+        title: 'Monitoring tetap bisa dihentikan',
+        text: 'Anda dapat menghentikan pemantauan video kapan saja tanpa menghapus hasil analisis yang sudah tersimpan.',
       },
     ],
   },
@@ -315,8 +355,16 @@ export const FAQ_ITEMS = [
     a: 'Di YouTube Studio terdapat fitur "Blocked words" untuk menahan komentar yang mengandung kata tertentu. JudolGuard merangkum nama-nama situs dan istilah judol yang sedang ramai di video Anda dalam format dipisah koma, sehingga Anda tinggal menyalin dan menempelkannya ke YouTube Studio.',
   },
   {
+    q: 'Apakah Scan langsung mengambil seluruh komentar video?',
+    a: 'Scan komentar terbaru mengambil maksimal 2.000 komentar terbaru dalam satu proses. Jika masih ada komentar yang lebih lama, Anda dapat melanjutkan dengan tombol Scan komentar lama.',
+  },
+  {
     q: 'Apa saja yang bisa saya tanyakan ke Chatbot Analisis Spam?',
     a: 'Anda bisa menanyakan akun mana yang paling sering mengirim spam, berapa jumlah dan persentase komentar judol, nama situs apa yang paling sering muncul, jam berapa serangan spam paling ramai, hingga video mana yang paling banyak terkena spam.',
+  },
+  {
+    q: 'Apakah Sentinel memantau semua video channel?',
+    a: 'Tidak. Anda memilih video tertentu yang ingin dipantau. Sentinel kemudian memeriksa komentar baru pada video pilihan tersebut dan mengirimkan ringkasan melalui Telegram.',
   },
   {
     q: 'Apakah saya bisa menghapus seluruh data komentar channel saya dari JudolGuard?',

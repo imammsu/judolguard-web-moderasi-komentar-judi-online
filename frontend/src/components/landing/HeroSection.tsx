@@ -1,20 +1,18 @@
 import * as React from 'react';
 
 import { LandingCtx, type PaletteName } from './ctx';
-import { SAMPLE_COMMENTS, type SampleComment } from './data';
-import { useReduced } from './hooks';
-import { Meadow, Scaled, useInView } from './meadow-canvas';
-import { Avatar, Button, Icon, Mark, Title, ZoneChip } from './primitives';
-import { fmt, scoreText } from './utils';
+import { HeroDemo } from './HeroDemo';
+import { Meadow } from './meadow-canvas';
+import { Avatar, Button, Icon, Mark, Title } from './primitives';
 
 const NAV_ITEMS = [
   {
     label: 'Fitur Utama',
     items: [
       {
-        label: 'Scan & Klasifikasi Cepat',
+        label: 'Scan Komentar Terbaru',
         href: '#ways',
-        text: 'Pindai ratusan komentar video YouTube dalam hitungan detik',
+        text: 'Periksa komentar terbaru pada video yang Anda pilih',
       },
       {
         label: 'Deteksi Samaran Huruf & Situs Baru',
@@ -30,6 +28,11 @@ const NAV_ITEMS = [
         label: 'Chatbot Analisis Pelaku Spam',
         href: '#platform',
         text: 'Temukan akun paling sering nyepam & jam serangan ramai',
+      },
+      {
+        label: 'Monitoring Sentinel Telegram',
+        href: '#platform',
+        text: 'Dapatkan kabar dari video pilihan tanpa membuka web terus-menerus',
       },
     ],
   },
@@ -277,225 +280,8 @@ export function LandingNav() {
   );
 }
 
-/**
- * Simulasi Live Moderasi 3 Zona di dalam jendela Hero (ramah kreator, tanpa istilah teknis belakang layar).
- */
-function JudolHeroApp({ live, narrow }: { live: boolean; narrow: boolean }) {
-  const reduced = useReduced();
-  const [auto, setAuto] = React.useState(true);
-  const [zoneFilter, setZoneFilter] = React.useState<'all' | 'judol' | 'review' | 'bukan'>('all');
-  const [list, setList] = React.useState<SampleComment[]>(() => SAMPLE_COMMENTS.slice(0, 6));
-  const [selectedId, setSelectedId] = React.useState<string>(SAMPLE_COMMENTS[0].id);
-  const [scannedCount, setScannedCount] = React.useState(1240);
-  const cursor = React.useRef(6);
-
-  const running = live && auto && !reduced;
-
-  React.useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => {
-      const nextItem = SAMPLE_COMMENTS[cursor.current % SAMPLE_COMMENTS.length];
-      cursor.current += 1;
-      const fresh: SampleComment = {
-        ...nextItem,
-        id: `${nextItem.id}-${cursor.current}`,
-        ago: 'baru saja',
-      };
-      setList((prev) => [fresh, ...prev.slice(0, 6)]);
-      setSelectedId(fresh.id);
-      setScannedCount((c) => c + 1);
-    }, 4800);
-    return () => window.clearInterval(id);
-  }, [running]);
-
-  const filtered = zoneFilter === 'all' ? list : list.filter((c) => c.zone === zoneFilter);
-  const current = filtered.find((c) => c.id === selectedId) || filtered[0] || list[0];
-
-  const judolTotal = list.filter((c) => c.zone === 'judol').length + 39;
-  const reviewTotal = list.filter((c) => c.zone === 'review').length + 6;
-  const bukanTotal = scannedCount - judolTotal - reviewTotal;
-
-  return (
-    <div className="msp-app" data-narrow={narrow ? '' : undefined}>
-      <div className="msp-app-bar">
-        <span className="msp-app-dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span className="msp-app-ws">
-          <Mark size={18} />
-          Vlog Kuliner Malam Jogja
-          <Icon d="down" size={12} />
-        </span>
-        <label className="msp-switch">
-          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-          <span className="msp-switch-track" aria-hidden="true">
-            <span />
-          </span>
-          Simulasi Live
-        </label>
-        <span className="msp-app-search">
-          <Icon d="search" size={13} />
-          Cari isi komentar…
-          <kbd>/</kbd>
-        </span>
-      </div>
-
-      <div className="msp-app-body" data-narrow={narrow ? '' : undefined}>
-        <aside className="msp-app-side" aria-label="Filter tiga zona">
-          <p className="msp-app-label">Hasil Pemindaian</p>
-          <button
-            type="button"
-            className="msp-side-row"
-            data-on={zoneFilter === 'all' ? '' : undefined}
-            onClick={() => setZoneFilter('all')}
-          >
-            <Icon d="inbox" size={14} />
-            Semua Komentar
-            <em>{fmt(scannedCount)}</em>
-          </button>
-          <button
-            type="button"
-            className="msp-side-row"
-            data-on={zoneFilter === 'judol' ? '' : undefined}
-            onClick={() => setZoneFilter('judol')}
-          >
-            <Icon d="shield" size={14} />
-            Terdeteksi Judol
-            <em>{judolTotal}</em>
-          </button>
-          <button
-            type="button"
-            className="msp-side-row"
-            data-on={zoneFilter === 'review' ? '' : undefined}
-            onClick={() => setZoneFilter('review')}
-          >
-            <Icon d="eye" size={14} />
-            Perlu Review
-            <em>{reviewTotal}</em>
-          </button>
-          <button
-            type="button"
-            className="msp-side-row"
-            data-on={zoneFilter === 'bukan' ? '' : undefined}
-            onClick={() => setZoneFilter('bukan')}
-          >
-            <Icon d="check" size={14} />
-            Bukan Judol
-            <em className="msp-count">{fmt(bukanTotal)}</em>
-          </button>
-
-          <p className="msp-app-label">Keamanan Moderasi</p>
-          <span className="msp-side-row">
-            <Icon d="bolt" size={14} />
-            Kecepatan Scan
-            <em>&lt; 2 dtk</em>
-          </span>
-          <span className="msp-side-row">
-            <Icon d="hand" size={14} />
-            Reject Otomatis
-            <em>Nonaktif</em>
-          </span>
-          <span className="msp-side-row">
-            <Icon d="tag" size={14} />
-            Kata Kunci Blokir
-            <em>8 ditemukan</em>
-          </span>
-        </aside>
-
-        <div className="msp-app-list" role="listbox" aria-label="Daftar komentar video">
-          <div className="msp-list-head">
-            <b>Komentar Video</b>
-            <span>{running ? 'Memindai live' : 'Dijeda'}</span>
-          </div>
-          {filtered.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="option"
-              aria-selected={current && item.id === current.id}
-              className="msp-row"
-              onClick={() => setSelectedId(item.id)}
-            >
-              <Avatar name={item.author.replace('@', '')} size={26} />
-              <span className="msp-row-main">
-                <span className="msp-row-top">
-                  <b>{item.author}</b>
-                  <time>{item.ago}</time>
-                </span>
-                <span className="msp-row-sub">{item.textOriginal}</span>
-              </span>
-              <ZoneChip zone={item.zone} score={scoreText(item.score)} />
-            </button>
-          ))}
-        </div>
-
-        {current && (
-          <section className="msp-app-convo" aria-label="Detail analisis komentar" aria-live="polite">
-            <div className="msp-convo-head">
-              <div>
-                <b>{current.author}</b>
-                <span>
-                  <Icon d="youtube" size={12} />
-                  Tingkat keyakinan AI: {scoreText(current.score)}
-                </span>
-              </div>
-              <ZoneChip zone={current.zone} score={scoreText(current.score)} />
-            </div>
-
-            <div className="msp-bubble msp-bubble-in">
-              <Avatar name={current.author.replace('@', '')} size={22} />
-              <div>
-                <span className="msp-bubble-who">Komentar di YouTube</span>
-                <p>{current.textOriginal}</p>
-              </div>
-            </div>
-
-            <div className="msp-bubble msp-bubble-out">
-              <Avatar name="JudolGuard" brand size={22} />
-              <div>
-                <span className="msp-bubble-who">Alasan Deteksi AI</span>
-                <p>
-                  <b>{current.detectedPattern}</b>
-                  <br />
-                  <span style={{ fontSize: '11.5px', color: 'var(--msp-muted)' }}>{current.explanation}</span>
-                </p>
-              </div>
-            </div>
-
-            <div className="msp-outcome" data-st={current.zone === 'bukan' ? 'resolved' : 'handed'}>
-              <Icon d={current.zone === 'bukan' ? 'check' : 'hand'} size={13} />
-              {current.zone === 'judol'
-                ? 'Disarankan untuk di-reject (menunggu konfirmasi Anda)'
-                : current.zone === 'review'
-                  ? 'Dipisahkan ke Perlu Review agar Anda periksa dulu'
-                  : 'Komentar penonton asli — aman'}
-            </div>
-          </section>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function LandingHero() {
   const { user, login, go } = React.useContext(LandingCtx);
-  const ref = React.useRef<HTMLDivElement | null>(null);
-  const view = useInView(ref);
-  const [wide, setWide] = React.useState(true);
-
-  React.useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const onResize = () => setWide(el.getBoundingClientRect().width > 560);
-    onResize();
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null;
-    if (ro) ro.observe(el);
-    return () => {
-      if (ro) ro.disconnect();
-    };
-  }, []);
 
   return (
     <section
@@ -508,7 +294,7 @@ export function LandingHero() {
         <div className="msp-hero-copy">
           <button type="button" className="msp-badge msp-rise" onClick={() => go('features')}>
             <b>Moderasi AI</b>
-            Deteksi komentar judi online YouTube dalam hitungan detik
+            Bantu meninjau komentar judi online YouTube
             <Icon d="arrow" size={13} />
           </button>
 
@@ -520,9 +306,9 @@ export function LandingHero() {
           />
 
           <p className="msp-lede msp-rise">
-            Pilih video dari channel YouTube Anda dan tekan Scan. JudolGuard mengenali komentar promosi judi
-            online—termasuk yang disamarkan dengan huruf bergaya atau singkatan—lalu mengelompokkannya ke tiga zona
-            aman untuk Anda tinjau.
+             Pilih video dari channel YouTube Anda dan jalankan Scan komentar terbaru. JudolGuard membantu mengenali
+             pola promosi yang disamarkan, lalu mengelompokkannya ke tiga zona untuk Anda tinjau. Jika masih ada
+             histori komentar, Anda dapat melanjutkan dengan Scan komentar lama.
           </p>
 
           <div className="msp-hero-actions msp-rise">
@@ -545,11 +331,9 @@ export function LandingHero() {
           </p> */}
         </div>
 
-        <div className="msp-hero-art msp-rise" ref={ref}>
+        <div className="msp-hero-art msp-hero-art-demo msp-rise">
           <Meadow scene="hero" label="Latar visual gelombang pelindung AI JudolGuard" />
-          <Scaled design={wide ? 900 : 400} fit={wide ? 1.0 : 0.86} className="msp-hero-window">
-            <JudolHeroApp live={view.now} narrow={!wide} />
-          </Scaled>
+          <HeroDemo />
         </div>
       </div>
     </section>
