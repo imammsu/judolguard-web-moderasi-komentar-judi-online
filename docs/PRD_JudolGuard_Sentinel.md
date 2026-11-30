@@ -101,6 +101,14 @@ Semua command hanya mengakses data milik `user_id` yang terhubung ke `chat_id` p
 - Tombol **Muat video lama** mengambil histori playlist secara bertahap menggunakan cursor, maksimal 100 video per klik.
 - Pagination katalog membaca cache database dan tidak memanggil YouTube API.
 
+### FR-9 Scan komentar terbaru dan histori
+
+- **Scan komentar terbaru** mengambil maksimal `MAX_COMMENTS_PER_SCAN` komentar terbaru, dengan maksimal `MAX_COMMENT_PAGES_PER_SCAN` request dan 100 komentar per request YouTube.
+- Sistem menyimpan cursor histori komentar per video di `app_meta`.
+- **Scan komentar lama** melanjutkan dari cursor tersebut, melewati komentar yang sudah tersimpan, dan memperbarui cursor setelah batch selesai.
+- Komentar yang sudah tersimpan tetapi belum diklasifikasikan diproses dari database lokal tanpa mengambil ulang komentar tersebut dari YouTube.
+- Jika cursor YouTube kedaluwarsa, data lokal dipertahankan dan histori dapat dimulai ulang dengan deduplikasi `comment_id`.
+
 ## 6. Kebutuhan Non-Fungsional
 
 - **Keamanan**: refresh token terenkripsi, token pairing sekali pakai dan berumur pendek, token bot dan kunci enkripsi di environment variable, setiap aksi diverifikasi terhadap `chat_id`.

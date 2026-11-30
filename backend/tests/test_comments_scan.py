@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from app.extensions import db
 from app.ml.loader import ClassificationResult
 from app.models import Video
+from app.repositories import meta_repo
 from app.services.session_store import session_store
 from app.services.youtube import CommentFetchResult
 
@@ -97,3 +98,89 @@ def test_scan_unknown_video_returns_404(client):
 
     assert response.status_code == 404
     assert response.get_json()["error"]["code"] == "video_not_found"
+
+
+def test_scan_older_comments_continues_from_saved_cursor(client, app, monkeypatch):
+    _authenticate(client)
+    _create_video(app, "video-history")
+    latest_comment = {
+        "comment_id": "comment-latest",
+        "author_name": "Penonton",
+        "text_original": "Komentar terbaru",
+        "like_count": 1,
+    }
+    older_comment = {
+        "comment_id": "comment-older",
+        "author_name": "Penonton Lama",
+        "text_original": "Komentar lebih lama",
+        "like_count": 0,
+    }
+    monkeypatch.setattr(
+        "app.services.jobs.fetch_video_comments",
+        lambda *args, **kwargs: CommentFetchResult(
+            [latest_comment],
+            1,
+            False,
+            "older-cursor",
+            False,
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.jobs.fetch_older_video_comments",
+        lambda *args, **kwargs: CommentFetchResult(
+            [older_comment],
+            1,
+            False,
+            None,
+            True,
+        ),
+    )
+
+    class FakeRegistry:
+        def classify_array(self, texts):
+            return [
+                ClassificationResult(
+                    text_prepared=text,
+                    text_hash="a" * 64,
+                    score=0.1,
+                    zone="bukan",
+                    rule_hit=False,
+                    model_version="test-model",
+                )
+                for text in texts
+            ]
+
+    monkeypatch.setattr("app.services.jobs.get_registry", lambda: FakeRegistry())
+
+    latest_response = client.post("/api/videos/video-history/scan")
+    assert latest_response.status_code == 202
+    assert latest_response.get_json()["data"]["status"] == "done"
+
+    detail = client.get("/api/videos/video-history")
+    detail_data = detail.get_json()["data"]
+    assert detail_data["loaded_comment_count"] == 1
+    assert detail_data["has_older_comments"] is True
+
+    older_response = client.post("/api/videos/video-history/scan-older")
+    assert older_response.status_code == 202
+    assert older_response.get_json()["data"]["status"] == "done"
+
+    with app.app_context():
+        sync_meta = meta_repo.get_comment_sync_meta("UC_COMMENT_OWNER", "video-history")
+        assert sync_meta["history_exhausted"] is True
+        assert sync_meta["history_next_page_token"] is None
+
+    detail = client.get("/api/videos/video-history")
+    detail_data = detail.get_json()["data"]
+    assert detail_data["loaded_comment_count"] == 2
+    assert detail_data["has_older_comments"] is False
+
+
+def test_scan_older_comments_requires_latest_scan(client, app):
+    _authenticate(client)
+    _create_video(app, "video-no-history")
+
+    response = client.post("/api/videos/video-no-history/scan-older")
+
+    assert response.status_code == 409
+    assert response.get_json()["error"]["code"] == "comment_history_not_ready"

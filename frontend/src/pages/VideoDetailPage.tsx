@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Filter,
   Heart,
+  History,
   LoaderCircle,
   RefreshCw,
   ShieldCheck,
@@ -58,12 +59,14 @@ function ScanProgress({
   processed,
   total,
   error,
+  mode,
 }: {
   status: string;
   progress: number;
   processed: number;
   total: number;
   error: string | null;
+  mode: 'latest' | 'older';
 }) {
   if (!status) return null;
   const failed = status === 'failed';
@@ -80,7 +83,15 @@ function ScanProgress({
             <LoaderCircle className="h-5 w-5 animate-spin text-indigo-600" />
           )}
           <p className="text-sm font-semibold">
-            {failed ? 'Scan gagal' : done ? 'Scan selesai' : status === 'queued' ? 'Menunggu scan…' : 'Scan & klasifikasi berjalan…'}
+            {failed
+              ? 'Scan gagal'
+              : done
+                ? 'Scan selesai'
+                : status === 'queued'
+                  ? 'Menunggu scan…'
+                  : mode === 'older'
+                    ? 'Scan komentar lama berjalan…'
+                    : 'Scan komentar terbaru berjalan…'}
           </p>
         </div>
         <span className="text-sm font-bold">{progress}%</span>
@@ -419,7 +430,14 @@ export default function VideoDetailPage() {
   const { user, loading: authLoading, login, logout, loggingOut } = useAuth();
   const queryClient = useQueryClient();
   const { data: video, isLoading: videoLoading, error: videoError } = useVideoDetail(videoId, Boolean(user));
-  const { mutate: startScan, isPending: scanStarting, job, resetJob } = useScanJob(videoId);
+  const {
+    startLatestScan,
+    startOlderScan,
+    isPending: scanStarting,
+    job,
+    resetJob,
+    scanMode,
+  } = useScanJob(videoId);
   const { preview, reject } = useModeration(videoId);
   const [rejectTarget, setRejectTarget] = useState<RejectTarget | null>(null);
   const [moderationResult, setModerationResult] = useState<string | null>(null);
@@ -444,6 +462,10 @@ export default function VideoDetailPage() {
 
   const running = job && (job.status === 'queued' || job.status === 'running');
   const completed = job?.status === 'done';
+  const latestRunning = (Boolean(running) || scanStarting) && scanMode === 'latest';
+  const olderRunning = (Boolean(running) || scanStarting) && scanMode === 'older';
+  const latestCompleted = completed && scanMode === 'latest';
+  const olderCompleted = completed && scanMode === 'older';
   const requestReject = (target: RejectTarget) => {
     setRejectTarget(target);
     setModerationResult(null);
@@ -501,21 +523,59 @@ export default function VideoDetailPage() {
                     : `${formatNumber(video.stored_comment_count)} komentar tersedia untuk moderasi`}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={Boolean(running) || scanStarting}
-                onClick={() => { resetJob(); startScan(); }}
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {running || scanStarting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
-                {running || scanStarting ? 'Scan berjalan…' : completed ? 'Scan ulang' : 'Scan & Klasifikasi'}
-              </button>
-              <p className="text-xs text-slate-400">Komentar hanya diambil saat tombol scan ditekan.</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(running) || scanStarting}
+                  onClick={() => { resetJob(); startLatestScan(); }}
+                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {latestRunning
+                    ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                    : <Bot className="h-4 w-4" />}
+                  {latestRunning
+                    ? 'Scan berjalan…'
+                    : latestCompleted
+                      ? 'Scan terbaru lagi'
+                      : 'Scan komentar terbaru'}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(running) || scanStarting || !video.has_older_comments}
+                  onClick={() => { resetJob(); startOlderScan(); }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {olderRunning
+                    ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                    : <History className="h-4 w-4" />}
+                  {olderRunning
+                    ? 'Scan komentar lama…'
+                    : olderCompleted
+                      ? 'Scan komentar lama lagi'
+                      : 'Scan komentar lama'}
+                </button>
+              </div>
+              <p className="text-xs text-slate-500">
+                Scan terbaru mengambil maksimal 2.000 komentar terbaru. Untuk komentar yang lebih lama,
+                gunakan tombol <span className="font-semibold">Scan komentar lama</span>.
+              </p>
+              {!video.has_older_comments && video.comment_history_exhausted && video.loaded_comment_count > 0 && (
+                <p className="text-xs text-emerald-600">Seluruh histori komentar yang tersedia sudah dimuat.</p>
+              )}
             </div>
           </div>
         </section>
 
-        {job && <ScanProgress status={job.status} progress={job.progress} processed={job.processed} total={job.total} error={job.error} />}
+        {job && (
+          <ScanProgress
+            status={job.status}
+            progress={job.progress}
+            processed={job.processed}
+            total={job.total}
+            error={job.error}
+            mode={scanMode}
+          />
+        )}
 
         <KeywordExtractionPanel
           videoId={videoId}

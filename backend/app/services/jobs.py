@@ -5,19 +5,25 @@ from __future__ import annotations
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from flask import Flask
 
 from ..extensions import db
 from ..ml import get_registry
-from ..repositories import comment_repo, job_repo
+from ..repositories import comment_repo, job_repo, meta_repo
 from .extractor import ExtractionInputError, extract_keywords_for_video
 from .llm import LLMExtractionUnavailable
-from .youtube import YouTubeServiceError, fetch_video_comments
+from .youtube import (
+    YouTubeServiceError,
+    fetch_older_video_comments,
+    fetch_video_comments,
+)
 
 logger = logging.getLogger(__name__)
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="judolguard-job")
+ScanMode = Literal["latest", "older"]
 
 
 def _run_scan_job(
@@ -26,20 +32,61 @@ def _run_scan_job(
     owner_channel_id: str,
     video_id: str,
     access_token: str,
+    mode: ScanMode = "latest",
 ) -> None:
     with app.app_context():
         try:
             job_repo.update_job(job_id, status="running", progress=5)
 
             known_ids = comment_repo.get_comment_ids(owner_channel_id, video_id)
-            fetch_result = fetch_video_comments(
-                access_token,
-                video_id,
-                known_ids,
-                max_comments=int(app.config.get("MAX_COMMENTS_PER_SCAN", 2000)),
-                max_pages=int(app.config.get("MAX_COMMENT_PAGES_PER_SCAN", 20)),
-            )
+            max_comments = int(app.config.get("MAX_COMMENTS_PER_SCAN", 2000))
+            max_pages = int(app.config.get("MAX_COMMENT_PAGES_PER_SCAN", 20))
+            sync_meta = meta_repo.get_comment_sync_meta(owner_channel_id, video_id)
+            if mode == "older":
+                fetch_result = fetch_older_video_comments(
+                    access_token,
+                    video_id,
+                    known_ids,
+                    sync_meta.get("history_next_page_token"),
+                    max_comments=max_comments,
+                    max_pages=max_pages,
+                )
+            else:
+                fetch_result = fetch_video_comments(
+                    access_token,
+                    video_id,
+                    known_ids,
+                    max_comments=max_comments,
+                    max_pages=max_pages,
+                )
             comment_repo.bulk_upsert_comments(owner_channel_id, video_id, fetch_result.comments)
+            if mode == "older" or not sync_meta.get("history_initialized"):
+                sync_meta.update(
+                    {
+                        "history_initialized": True,
+                        "history_next_page_token": fetch_result.next_page_token,
+                        "history_exhausted": fetch_result.history_exhausted,
+                    }
+                )
+            sync_meta.update(
+                {
+                    "history_loaded_count": comment_repo.count_comments(
+                        owner_channel_id,
+                        video_id,
+                    ),
+                    "last_latest_scan_at": (
+                        datetime.now(UTC).isoformat()
+                        if mode == "latest"
+                        else sync_meta.get("last_latest_scan_at")
+                    ),
+                    "last_history_scan_at": (
+                        datetime.now(UTC).isoformat()
+                        if mode == "older"
+                        else sync_meta.get("last_history_scan_at")
+                    ),
+                }
+            )
+            meta_repo.set_comment_sync_meta(owner_channel_id, video_id, sync_meta)
             job_repo.update_job(
                 job_id,
                 progress=50,
@@ -96,6 +143,17 @@ def _run_scan_job(
         except YouTubeServiceError as exc:
             logger.warning("Scan komentar gagal untuk job %s: %s", job_id, exc.message)
             db.session.rollback()
+            if mode == "older" and exc.code == "youtube_comment_cursor_invalid":
+                reset_meta = meta_repo.get_comment_sync_meta(owner_channel_id, video_id)
+                reset_meta.update(
+                    {
+                        "history_initialized": True,
+                        "history_next_page_token": None,
+                        "history_exhausted": False,
+                        "history_cursor_reset_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                meta_repo.set_comment_sync_meta(owner_channel_id, video_id, reset_meta)
             job_repo.update_job(
                 job_id,
                 status="failed",
@@ -121,10 +179,11 @@ def submit_scan_job(
     owner_channel_id: str,
     video_id: str,
     access_token: str,
+    mode: ScanMode = "latest",
 ) -> None:
     """Jalankan inline saat test, atau submit ke worker saat runtime normal."""
     if app.config.get("TESTING"):
-        _run_scan_job(app, job_id, owner_channel_id, video_id, access_token)
+        _run_scan_job(app, job_id, owner_channel_id, video_id, access_token, mode)
         return
     _EXECUTOR.submit(
         _run_scan_job,
@@ -133,6 +192,7 @@ def submit_scan_job(
         owner_channel_id,
         video_id,
         access_token,
+        mode,
     )
 
 

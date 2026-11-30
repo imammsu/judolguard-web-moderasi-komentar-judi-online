@@ -73,6 +73,9 @@ export interface VideoItem {
   stored_comment_count: number;
   scan_status: 'not_scanned' | 'queued' | 'running' | 'done' | 'failed';
   last_fetched_at: string | null;
+  loaded_comment_count: number;
+  has_older_comments: boolean;
+  comment_history_exhausted: boolean;
 }
 
 export interface VideosData {

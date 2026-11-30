@@ -21,6 +21,14 @@ def get_comment_ids(owner_channel_id: str, video_id: str) -> set[str]:
     return set(db.session.scalars(stmt))
 
 
+def count_comments(owner_channel_id: str, video_id: str) -> int:
+    statement = select(func.count(Comment.comment_id)).where(
+        Comment.owner_channel_id == owner_channel_id,
+        Comment.video_id == video_id,
+    )
+    return int(db.session.scalar(statement) or 0)
+
+
 def get_unclassified_comments(owner_channel_id: str, video_id: str) -> list[Comment]:
     stmt = (
         select(Comment)

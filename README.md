@@ -1,6 +1,8 @@
 # JudolGuard
 
-Sistem moderasi komentar judi online (judol) YouTube berbasis AI. Pengguna login dengan Google, memilih video, menekan **Scan**, lalu komentar diklasifikasikan ke tiga zona (judol, perlu review, bukan judol) oleh model TF-IDF + SVM terkalibrasi. **AI memberi rekomendasi, manusia memutuskan.**
+Sistem moderasi komentar judi online (judol) YouTube berbasis AI. Pengguna login dengan Google, memilih video, menekan **Scan komentar terbaru**, lalu komentar diklasifikasikan ke tiga zona (judol, perlu review, bukan judol) oleh model TF-IDF + SVM terkalibrasi. **AI memberi rekomendasi, manusia memutuskan.**
+
+Scan terbaru mengambil maksimal 2.000 komentar terbaru (20 request dengan maksimal 100 komentar per request). Jika masih tersedia histori komentar lama, tombol **Scan komentar lama** melanjutkan dari cursor tersimpan tanpa mengulang seluruh komentar yang sudah dimuat.
 
 Dokumen lengkap: [docs/PRD_JudolGuard_v2.md](docs/PRD_JudolGuard_v2.md).
 

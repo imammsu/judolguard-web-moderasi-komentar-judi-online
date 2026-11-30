@@ -206,9 +206,77 @@ def test_comment_fetch_stops_at_existing_comment(monkeypatch):
     assert result.comments[0]["like_count"] == 4
     assert result.pages_fetched == 1
     assert result.stopped_on_existing is True
+    assert result.next_page_token is None
+    assert result.history_exhausted is False
     assert calls[0][0] == "commentThreads"
     assert calls[0][1]["maxResults"] == 100
     assert calls[0][1]["order"] == "time"
+
+
+def test_fetch_older_comments_skips_known_ids_and_continues_cursor(monkeypatch):
+    responses = [
+        {
+            "items": [
+                {
+                    "id": "known-comment",
+                    "snippet": {
+                        "topLevelComment": {
+                            "id": "known-comment",
+                            "snippet": {"textOriginal": "Sudah ada"},
+                        }
+                    },
+                },
+                {
+                    "id": "older-comment",
+                    "snippet": {
+                        "topLevelComment": {
+                            "id": "older-comment",
+                            "snippet": {"textOriginal": "Komentar lama"},
+                        }
+                    },
+                },
+            ],
+            "nextPageToken": "next-history-token",
+        },
+        {
+            "items": [
+                {
+                    "id": "oldest-comment",
+                    "snippet": {
+                        "topLevelComment": {
+                            "id": "oldest-comment",
+                            "snippet": {"textOriginal": "Komentar tertua"},
+                        }
+                    },
+                }
+            ]
+        },
+    ]
+    calls: list[dict] = []
+
+    def fake_get(endpoint: str, access_token: str, params: dict):
+        calls.append(params)
+        return responses.pop(0)
+
+    monkeypatch.setattr(youtube, "_get", fake_get)
+    result = youtube.fetch_older_video_comments(
+        "access-token",
+        "video-001",
+        {"known-comment"},
+        "history-token",
+        max_comments=2,
+        max_pages=5,
+    )
+
+    assert [comment["comment_id"] for comment in result.comments] == [
+        "older-comment",
+        "oldest-comment",
+    ]
+    assert result.pages_fetched == 2
+    assert result.next_page_token is None
+    assert result.history_exhausted is True
+    assert calls[0]["pageToken"] == "history-token"
+    assert calls[1]["pageToken"] == "next-history-token"
 
 
 def test_reject_comment_batch_sends_comma_separated_ids(monkeypatch):

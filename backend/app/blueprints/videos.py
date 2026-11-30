@@ -113,7 +113,13 @@ def _serialize_video(
     *,
     stored_comment_count: int = 0,
     scan_status: str = "not_scanned",
+    comment_history: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    comment_history = comment_history or {
+        "loaded_comment_count": stored_comment_count,
+        "has_older_comments": False,
+        "comment_history_exhausted": True,
+    }
     return {
         "video_id": video.video_id,
         "title": video.title,
@@ -123,6 +129,7 @@ def _serialize_video(
         "stored_comment_count": stored_comment_count,
         "scan_status": scan_status,
         "last_fetched_at": video.last_fetched_at.isoformat() if video.last_fetched_at else None,
+        **comment_history,
     }
 
 
@@ -139,6 +146,56 @@ def _serialize_job(job) -> dict[str, object]:
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "updated_at": job.updated_at.isoformat() if job.updated_at else None,
     }
+
+
+def _comment_history_state(owner_channel_id: str, video_id: str) -> dict[str, object]:
+    metadata = meta_repo.get_comment_sync_meta(owner_channel_id, video_id)
+    initialized = bool(metadata.get("history_initialized"))
+    exhausted = bool(metadata.get("history_exhausted")) if initialized else False
+    return {
+        "loaded_comment_count": int(metadata.get("history_loaded_count") or 0),
+        "has_older_comments": initialized and not exhausted,
+        "comment_history_exhausted": exhausted,
+    }
+
+
+def _start_scan_job(video_id: str, mode: str):
+    video = video_repo.get_video(g.owner_channel_id, video_id)
+    if video is None:
+        return fail("video_not_found", "Video tidak ditemukan.", 404)
+
+    if mode == "older":
+        history = _comment_history_state(g.owner_channel_id, video_id)
+        if not history["has_older_comments"]:
+            if history["comment_history_exhausted"]:
+                return fail(
+                    "comment_history_exhausted",
+                    "Seluruh histori komentar video ini sudah dimuat.",
+                    409,
+                )
+            return fail(
+                "comment_history_not_ready",
+                "Jalankan scan komentar terbaru terlebih dahulu.",
+                409,
+            )
+
+    active = job_repo.get_active_scan(g.owner_channel_id, video_id)
+    if active is not None:
+        return ok(_serialize_job(active), 202)
+
+    job = job_repo.create_job(g.owner_channel_id, video_id)
+    submit_scan_job(
+        current_app._get_current_object(),
+        job.id,
+        g.owner_channel_id,
+        video_id,
+        g.current_user.access_token,
+        mode=mode,
+    )
+    if current_app.config.get("TESTING"):
+        db.session.expire_all()
+        job = job_repo.get_job(g.owner_channel_id, job.id) or job
+    return ok(_serialize_job(job), 202)
 
 
 @bp.get("")
@@ -361,6 +418,7 @@ def get_video_detail(video_id: str):
             video,
             stored_comment_count=stored_counts.get(video.video_id, 0),
             scan_status=scan_status,
+            comment_history=_comment_history_state(g.owner_channel_id, video.video_id),
         )
     )
 
@@ -368,23 +426,10 @@ def get_video_detail(video_id: str):
 @bp.post("/<video_id>/scan")
 @login_required
 def scan_video(video_id: str):
-    video = video_repo.get_video(g.owner_channel_id, video_id)
-    if video is None:
-        return fail("video_not_found", "Video tidak ditemukan.", 404)
+    return _start_scan_job(video_id, "latest")
 
-    active = job_repo.get_active_scan(g.owner_channel_id, video_id)
-    if active is not None:
-        return ok(_serialize_job(active), 202)
 
-    job = job_repo.create_job(g.owner_channel_id, video_id)
-    submit_scan_job(
-        current_app._get_current_object(),
-        job.id,
-        g.owner_channel_id,
-        video_id,
-        g.current_user.access_token,
-    )
-    if current_app.config.get("TESTING"):
-        db.session.expire_all()
-        job = job_repo.get_job(g.owner_channel_id, job.id) or job
-    return ok(_serialize_job(job), 202)
+@bp.post("/<video_id>/scan-older")
+@login_required
+def scan_older_video(video_id: str):
+    return _start_scan_job(video_id, "older")

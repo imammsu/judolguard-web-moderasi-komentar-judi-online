@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { JobData } from '../types/api';
 
+export type ScanMode = 'latest' | 'older';
+
 interface ScanCreated {
   id: string;
   type: 'scan';
@@ -19,8 +21,10 @@ interface ScanCreated {
 export function useScanJob(videoId: string) {
   const queryClient = useQueryClient();
   const mutation = useMutation({
-    mutationFn: () =>
-      api.post<ScanCreated>(`/api/videos/${encodeURIComponent(videoId)}/scan`),
+    mutationFn: (mode: ScanMode) =>
+      api.post<ScanCreated>(
+        `/api/videos/${encodeURIComponent(videoId)}/${mode === 'older' ? 'scan-older' : 'scan'}`,
+      ),
     onSuccess: (job) => {
       queryClient.setQueryData(['scan-job', job.id], job);
     },
@@ -39,6 +43,9 @@ export function useScanJob(videoId: string) {
 
   return {
     ...mutation,
+    startLatestScan: () => mutation.mutate('latest'),
+    startOlderScan: () => mutation.mutate('older'),
+    scanMode: mutation.variables ?? 'latest',
     job: job.data,
     jobLoading: job.isFetching,
     resetJob: mutation.reset,

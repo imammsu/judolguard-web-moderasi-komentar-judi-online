@@ -70,6 +70,12 @@ def _error_from_response(response: requests.Response) -> YouTubeServiceError:
             "Komentar pada video ini dinonaktifkan oleh pemilik channel.",
             422,
         )
+    if reason in {"invalidPageToken", "pageTokenInvalid"}:
+        return YouTubeServiceError(
+            "youtube_comment_cursor_invalid",
+            "Cursor komentar sudah tidak berlaku. Silakan mulai scan komentar lama dari awal.",
+            409,
+        )
     if reason == "videoNotFound":
         return YouTubeServiceError(
             "youtube_video_not_found",
@@ -134,6 +140,8 @@ class CommentFetchResult:
     comments: list[dict[str, Any]]
     pages_fetched: int
     stopped_on_existing: bool
+    next_page_token: str | None = None
+    history_exhausted: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +178,35 @@ def _comment_from_thread(item: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _fetch_comment_page(
+    access_token: str,
+    video_id: str,
+    page_token: str | None,
+    max_results: int,
+) -> tuple[list[dict[str, Any]], str | None]:
+    params: dict[str, Any] = {
+        "part": "snippet",
+        "videoId": video_id,
+        "maxResults": min(COMMENT_PAGE_SIZE, max_results),
+        "order": "time",
+        "textFormat": "plainText",
+        "fields": (
+            "nextPageToken,"
+            "items(id,snippet/topLevelComment(id,snippet("
+            "authorDisplayName,authorChannelId/value,textOriginal,textDisplay,publishedAt,likeCount)))"
+        ),
+    }
+    if page_token:
+        params["pageToken"] = page_token
+    payload = _get("commentThreads", access_token, params)
+    comments = [
+        comment
+        for item in payload.get("items") or []
+        if (comment := _comment_from_thread(item)) is not None
+    ]
+    return comments, payload.get("nextPageToken")
+
+
 def fetch_video_comments(
     access_token: str,
     video_id: str,
@@ -177,7 +214,13 @@ def fetch_video_comments(
     max_comments: int = 2000,
     max_pages: int = 20,
 ) -> CommentFetchResult:
-    """Ambil komentar top-level terbaru secara incremental."""
+    """Ambil komentar top-level terbaru secara incremental.
+
+    ``next_page_token`` menunjuk ke awal batch histori berikutnya. Jika scan
+    berhenti di tengah halaman karena menemukan komentar yang sudah dikenal,
+    token halaman saat ini dikembalikan agar komentar setelah boundary tidak
+    terlewati oleh scan histori.
+    """
     if not access_token:
         raise YouTubeServiceError(
             "youtube_unauthorized",
@@ -185,52 +228,124 @@ def fetch_video_comments(
             401,
         )
     if not video_id or max_comments < 1 or max_pages < 1:
-        return CommentFetchResult([], 0, False)
+        return CommentFetchResult([], 0, False, None, True)
 
     comments: list[dict[str, Any]] = []
     page_token: str | None = None
     stopped_on_existing = False
     pages_fetched = 0
+    next_history_token: str | None = None
+    history_exhausted = False
 
     for _ in range(max_pages):
-        params: dict[str, Any] = {
-            "part": "snippet",
-            "videoId": video_id,
-            "maxResults": min(COMMENT_PAGE_SIZE, max_comments - len(comments)),
-            "order": "time",
-            "textFormat": "plainText",
-            "fields": (
-                "nextPageToken,"
-                "items(id,snippet/topLevelComment(id,snippet("
-                "authorDisplayName,authorChannelId/value,textOriginal,textDisplay,publishedAt,likeCount)))"
-            ),
-        }
-        if page_token:
-            params["pageToken"] = page_token
-
-        payload = _get("commentThreads", access_token, params)
+        current_page_token = page_token
+        page_comments, response_next_token = _fetch_comment_page(
+            access_token,
+            video_id,
+            current_page_token,
+            max_comments - len(comments),
+        )
         pages_fetched += 1
-        for item in payload.get("items") or []:
-            comment = _comment_from_thread(item)
-            if comment is None:
-                continue
+        page_fully_consumed = True
+        for index, comment in enumerate(page_comments):
             if comment["comment_id"] in known_comment_ids:
                 stopped_on_existing = True
                 break
             comments.append(comment)
             if len(comments) >= max_comments:
+                page_fully_consumed = index == len(page_comments) - 1
                 break
 
-        if stopped_on_existing or len(comments) >= max_comments:
+        if stopped_on_existing:
+            next_history_token = current_page_token
+            history_exhausted = False
             break
-        page_token = payload.get("nextPageToken")
+        if len(comments) >= max_comments:
+            next_history_token = response_next_token if page_fully_consumed else current_page_token
+            history_exhausted = not bool(next_history_token) and page_fully_consumed
+            break
+        page_token = response_next_token
         if not page_token:
+            history_exhausted = True
             break
+        next_history_token = page_token
+
+    if not stopped_on_existing and not history_exhausted:
+        history_exhausted = not bool(next_history_token)
 
     return CommentFetchResult(
         comments=comments,
         pages_fetched=pages_fetched,
         stopped_on_existing=stopped_on_existing,
+        next_page_token=next_history_token,
+        history_exhausted=history_exhausted,
+    )
+
+
+def fetch_older_video_comments(
+    access_token: str,
+    video_id: str,
+    known_comment_ids: set[str],
+    page_token: str | None,
+    max_comments: int = 2000,
+    max_pages: int = 20,
+) -> CommentFetchResult:
+    """Lanjutkan pengambilan komentar lama dari cursor tersimpan.
+
+    Komentar yang sudah ada dilewati, bukan dijadikan boundary, sehingga scan
+    dapat melewati halaman yang sebagian sudah pernah diambil.
+    """
+    if not access_token:
+        raise YouTubeServiceError(
+            "youtube_unauthorized",
+            "Token YouTube tidak tersedia. Silakan login kembali.",
+            401,
+        )
+    if not video_id or max_comments < 1 or max_pages < 1:
+        return CommentFetchResult([], 0, False, page_token, True)
+
+    comments: list[dict[str, Any]] = []
+    pages_fetched = 0
+    current_token = page_token
+    next_history_token: str | None = current_token
+    history_exhausted = False
+
+    for _ in range(max_pages):
+        page_comments, response_next_token = _fetch_comment_page(
+            access_token,
+            video_id,
+            current_token,
+            max_comments - len(comments),
+        )
+        pages_fetched += 1
+        page_fully_consumed = True
+        for index, comment in enumerate(page_comments):
+            if comment["comment_id"] in known_comment_ids:
+                continue
+            comments.append(comment)
+            if len(comments) >= max_comments:
+                page_fully_consumed = index == len(page_comments) - 1
+                break
+
+        if len(comments) >= max_comments:
+            next_history_token = response_next_token if page_fully_consumed else current_token
+            history_exhausted = not bool(next_history_token)
+            break
+        if not response_next_token:
+            next_history_token = None
+            history_exhausted = True
+            break
+        current_token = response_next_token
+        next_history_token = current_token
+    else:
+        history_exhausted = not bool(next_history_token)
+
+    return CommentFetchResult(
+        comments=comments,
+        pages_fetched=pages_fetched,
+        stopped_on_existing=False,
+        next_page_token=next_history_token,
+        history_exhausted=history_exhausted,
     )
 
 
