@@ -137,6 +137,7 @@ def build_notification_plans(
             Comment.video_id.in_(clean_ids),
             Comment.zone.in_(("judol", "review")),
             Comment.notified.is_(False),
+            Comment.notification_suppressed.is_(False),
             Comment.moderation_status != "rejected",
         )
         .order_by(Comment.video_id.asc(), Comment.published_at.desc(), Comment.comment_id.desc())

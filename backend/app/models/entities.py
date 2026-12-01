@@ -138,6 +138,11 @@ class Comment(db.Model):
     moderation_status: Mapped[str] = mapped_column(Text, nullable=False, default="none")
     notified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     notified_at: Mapped[datetime | None] = mapped_column(TIMESTAMPTZ, nullable=True)
+    notification_suppressed: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
 
 
 class TelegramLink(db.Model):

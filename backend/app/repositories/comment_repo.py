@@ -65,6 +65,27 @@ def mark_comments_notified(owner_channel_id: str, comment_ids: list[str]) -> int
     return updated
 
 
+def mark_notification_suppressed(owner_channel_id: str, comment_ids: list[str]) -> int:
+    """Tandai komentar initial sync agar tidak memicu alert Telegram."""
+    if not comment_ids:
+        return 0
+    statement = (
+        update(Comment)
+        .where(
+            Comment.owner_channel_id == owner_channel_id,
+            Comment.comment_id.in_(comment_ids),
+        )
+        .values(notification_suppressed=True)
+    )
+    try:
+        updated = int(db.session.execute(statement).rowcount or 0)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return updated
+
+
 def get_owned_comments_by_ids(owner_channel_id: str, comment_ids: list[str]) -> list[Comment]:
     if not comment_ids:
         return []
@@ -244,6 +265,7 @@ def bulk_upsert_comments(
             "like_count": int(comment.get("like_count") or 0),
             "rule_hit": False,
             "moderation_status": "none",
+            "notification_suppressed": False,
         }
         for comment in comments
         if comment.get("comment_id")

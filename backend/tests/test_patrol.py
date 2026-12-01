@@ -67,7 +67,7 @@ def _select_video(
         db.session.commit()
 
 
-def test_first_cycle_creates_baseline_without_fetching_old_comments(app, monkeypatch):
+def test_first_cycle_syncs_comments_and_suppresses_initial_alerts(app, monkeypatch):
     user_id = _seed_linked_user(app, "UC_PATROL_BASELINE")
     _select_video(app, user_id, "UC_PATROL_BASELINE", "video-baseline")
     monkeypatch.setattr(
@@ -84,31 +84,57 @@ def test_first_cycle_creates_baseline_without_fetching_old_comments(app, monkeyp
             }
         ],
     )
-    fetch_comments = []
-
-    def should_not_fetch(*args, **kwargs):
-        fetch_comments.append(True)
-        raise AssertionError("baseline tidak boleh mengambil komentar lama")
-
     monkeypatch.setattr(
         "app.sentinel.patrol.youtube.fetch_video_comments",
-        should_not_fetch,
+        lambda **kwargs: CommentFetchResult(
+            comments=[
+                {
+                    "comment_id": "comment-initial",
+                    "author_name": "Tester",
+                    "text_original": "komentar awal",
+                    "like_count": 0,
+                }
+            ],
+            pages_fetched=1,
+            stopped_on_existing=False,
+        ),
+    )
+    class FakeRegistry:
+        def classify_array(self, texts):
+            assert texts == ["komentar awal"]
+            return [
+                ClassificationResult(
+                    text_prepared="komentar awal",
+                    text_hash="i" * 64,
+                    score=0.91,
+                    zone="judol",
+                    rule_hit=False,
+                    model_version="test-model",
+                )
+            ]
+
+    monkeypatch.setattr(
+        "app.services.comment_classifier.get_registry",
+        lambda: FakeRegistry(),
     )
 
     result = run_patrol_cycle(app)
 
     assert result.users_checked == 1
     assert result.videos_checked == 1
-    assert result.new_comments == 0
-    assert fetch_comments == []
+    assert result.new_comments == 1
+    assert result.notification_plans == []
     with app.app_context():
         monitored = db.session.query(MonitoredVideo).one()
         assert monitored.user_id == user_id
         assert monitored.last_comment_count == 4
         assert monitored.last_checked_at is not None
-        assert db.session.query(Comment).count() == 0
+        comment = db.session.query(Comment).one()
+        assert comment.comment_id == "comment-initial"
+        assert comment.zone == "judol"
+        assert comment.notification_suppressed is True
         patrol_run = db.session.query(PatrolRun).one()
-        assert patrol_run.est_api_units == 1
+        assert patrol_run.est_api_units == 2
         assert patrol_run.error is None
 
 
@@ -120,7 +146,13 @@ def test_unchanged_count_skips_comment_api_and_changed_count_is_incremental(
     with app.app_context():
         user = db.session.query(User).filter_by(channel_id="UC_PATROL_INCREMENTAL").one()
         user_id = user.id
-    _select_video(app, user_id, "UC_PATROL_INCREMENTAL", "video-incremental")
+    _select_video(
+        app,
+        user_id,
+        "UC_PATROL_INCREMENTAL",
+        "video-incremental",
+        last_comment_count=2,
+    )
     count = {"value": 2}
     monkeypatch.setattr(
         "app.sentinel.patrol.google_token.refresh_access_token",
@@ -245,8 +277,20 @@ def test_invalid_grant_pauses_user_and_records_run(app, monkeypatch):
 def test_user_and_video_errors_are_isolated(app, monkeypatch):
     first_user_id = _seed_linked_user(app, "UC_PATROL_ERROR")
     second_user_id = _seed_linked_user(app, "UC_PATROL_OK")
-    _select_video(app, first_user_id, "UC_PATROL_ERROR", "video-error")
-    _select_video(app, second_user_id, "UC_PATROL_OK", "video-ok")
+    _select_video(
+        app,
+        first_user_id,
+        "UC_PATROL_ERROR",
+        "video-error",
+        last_comment_count=1,
+    )
+    _select_video(
+        app,
+        second_user_id,
+        "UC_PATROL_OK",
+        "video-ok",
+        last_comment_count=1,
+    )
 
     def fetch_metadata(token, video_ids):
         if token == f"token-{first_user_id}":
@@ -289,6 +333,7 @@ def test_existing_video_owned_by_other_user_is_not_reassigned(app, monkeypatch):
             MonitoredVideo(
                 user_id=first_user_id,
                 video_id="shared-video",
+                last_comment_count=1,
                 active=True,
             )
         )

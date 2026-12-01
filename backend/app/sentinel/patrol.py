@@ -150,6 +150,41 @@ def _process_video(
     current_count = max(0, int(comment_count))
 
     if monitored.last_comment_count is None:
+        known_comment_ids = comment_repo.get_comment_ids(user.channel_id, video_id)
+        try:
+            fetched = youtube.fetch_video_comments(
+                access_token=access_token,
+                video_id=video_id,
+                known_comment_ids=known_comment_ids,
+                max_comments=int(app.config.get("MAX_COMMENTS_PER_SCAN", 2000)),
+                max_pages=int(app.config.get("MAX_COMMENT_PAGES_PER_SCAN", 20)),
+            )
+        except youtube.YouTubeServiceError as error:
+            if error.code == "comments_disabled":
+                monitored_video_repo.update_baseline(monitored, current_count)
+                _commit_monitor_change()
+                _append_error(summary, f"{video_id}: comments_disabled")
+                _classify_pending(app=app, user=user, video_id=video_id, summary=summary)
+                return
+            raise
+
+        initial_comment_ids = [
+            str(comment["comment_id"])
+            for comment in fetched.comments
+            if comment.get("comment_id")
+        ]
+        if fetched.comments:
+            summary.new_comments += comment_repo.bulk_upsert_comments(
+                user.channel_id,
+                video_id,
+                fetched.comments,
+            )
+            # Initial sync mengisi histori, tetapi tidak boleh mengirim alert lama.
+            comment_repo.mark_notification_suppressed(
+                user.channel_id,
+                initial_comment_ids,
+            )
+        summary.est_api_units += fetched.pages_fetched
         monitored_video_repo.update_baseline(monitored, current_count)
         _commit_monitor_change()
         _classify_pending(app=app, user=user, video_id=video_id, summary=summary)
