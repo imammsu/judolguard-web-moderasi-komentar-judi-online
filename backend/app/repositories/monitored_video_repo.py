@@ -69,19 +69,22 @@ def set_monitoring(
     reset_baseline: bool = False,
 ) -> MonitoredVideo:
     monitored = get_monitored_video(user_id, video_id)
+    now = datetime.now(UTC)
     if monitored is None:
         monitored = MonitoredVideo(
             user_id=user_id,
             video_id=video_id,
             last_comment_count=None,
+            monitoring_started_at=now if active else None,
             active=active,
         )
         db.session.add(monitored)
     else:
         monitored.active = active
-        if reset_baseline:
+        if active and (reset_baseline or monitored.monitoring_started_at is None):
             monitored.last_comment_count = None
             monitored.last_checked_at = None
+            monitored.monitoring_started_at = now
 
     db.session.commit()
     return monitored

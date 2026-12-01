@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from math import ceil
 from typing import Any
 
@@ -72,6 +73,23 @@ def _video_api_units(video_count: int) -> int:
 
 def _append_error(summary: PatrolUserSummary, message: str) -> None:
     summary.error = f"{summary.error}; {message}" if summary.error else message
+
+
+def _should_suppress_initial_comment(
+    comment: dict[str, Any],
+    monitoring_started_at: datetime | None,
+) -> bool:
+    """Suppress comment histori, tetapi alert komentar setelah /pantau."""
+    if monitoring_started_at is None:
+        return True
+    published_at = comment.get("published_at")
+    if not isinstance(published_at, datetime):
+        return True
+    if published_at.tzinfo is None:
+        published_at = published_at.replace(tzinfo=UTC)
+    if monitoring_started_at.tzinfo is None:
+        monitoring_started_at = monitoring_started_at.replace(tzinfo=UTC)
+    return published_at < monitoring_started_at
 
 
 def _classify_pending(
@@ -172,6 +190,10 @@ def _process_video(
             str(comment["comment_id"])
             for comment in fetched.comments
             if comment.get("comment_id")
+            and _should_suppress_initial_comment(
+                comment,
+                monitored.monitoring_started_at,
+            )
         ]
         if fetched.comments:
             summary.new_comments += comment_repo.bulk_upsert_comments(
@@ -179,7 +201,7 @@ def _process_video(
                 video_id,
                 fetched.comments,
             )
-            # Initial sync mengisi histori, tetapi tidak boleh mengirim alert lama.
+            # Hanya komentar sebelum monitoring dimulai yang dianggap histori.
             comment_repo.mark_notification_suppressed(
                 user.channel_id,
                 initial_comment_ids,

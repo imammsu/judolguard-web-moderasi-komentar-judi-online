@@ -86,6 +86,26 @@ def mark_notification_suppressed(owner_channel_id: str, comment_ids: list[str]) 
     return updated
 
 
+def suppress_existing_notifications(owner_channel_id: str, video_id: str) -> int:
+    """Suppress alert lama sebelum video mulai dipantau."""
+    statement = (
+        update(Comment)
+        .where(
+            Comment.owner_channel_id == owner_channel_id,
+            Comment.video_id == video_id,
+            Comment.notified.is_(False),
+        )
+        .values(notification_suppressed=True)
+    )
+    try:
+        updated = int(db.session.execute(statement).rowcount or 0)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    return updated
+
+
 def get_owned_comments_by_ids(owner_channel_id: str, comment_ids: list[str]) -> list[Comment]:
     if not comment_ids:
         return []

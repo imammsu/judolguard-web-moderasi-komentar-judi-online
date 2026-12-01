@@ -225,6 +225,9 @@ class MonitoredVideo(db.Model):
         nullable=False,
     )
     last_comment_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monitoring_started_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMPTZ, nullable=True
+    )
     last_checked_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMPTZ, nullable=True
     )

@@ -439,6 +439,11 @@ def _toggle_monitoring(
             active=next_active,
             reset_baseline=next_active,
         )
+        if next_active:
+            comment_repo.suppress_existing_notifications(
+                user.channel_id,
+                video_id,
+            )
         return True, (
             "✅ Video ditambahkan ke pemantauan. "
             "Baseline akan dibuat pada patroli berikutnya."

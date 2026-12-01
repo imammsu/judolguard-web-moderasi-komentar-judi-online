@@ -46,6 +46,7 @@ def _select_video(
     video_id: str,
     *,
     last_comment_count: int | None = None,
+    monitoring_started_at: datetime | None = None,
 ) -> None:
     with app.app_context():
         db.session.add(
@@ -61,6 +62,7 @@ def _select_video(
                 user_id=user_id,
                 video_id=video_id,
                 last_comment_count=last_comment_count,
+                monitoring_started_at=monitoring_started_at,
                 active=True,
             )
         )
@@ -136,6 +138,75 @@ def test_first_cycle_syncs_comments_and_suppresses_initial_alerts(app, monkeypat
         patrol_run = db.session.query(PatrolRun).one()
         assert patrol_run.est_api_units == 2
         assert patrol_run.error is None
+
+
+def test_initial_comment_after_monitoring_started_creates_alert_plan(app, monkeypatch):
+    user_id = _seed_linked_user(app, "UC_PATROL_INITIAL_NEW")
+    started_at = datetime.now(UTC) - timedelta(minutes=1)
+    _select_video(
+        app,
+        user_id,
+        "UC_PATROL_INITIAL_NEW",
+        "video-initial-new",
+        monitoring_started_at=started_at,
+    )
+    monkeypatch.setattr(
+        "app.sentinel.patrol.google_token.refresh_access_token",
+        lambda app, user_id: _token_result(),
+    )
+    monkeypatch.setattr(
+        "app.sentinel.patrol.youtube.fetch_video_metadata",
+        lambda token, video_ids: [
+            {
+                "video_id": "video-initial-new",
+                "title": "Video initial",
+                "comment_count": 1,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.sentinel.patrol.youtube.fetch_video_comments",
+        lambda **kwargs: CommentFetchResult(
+            comments=[
+                {
+                    "comment_id": "comment-during-monitoring",
+                    "author_name": "Tester",
+                    "text_original": "komentar baru saat monitoring",
+                    "published_at": datetime.now(UTC),
+                    "like_count": 0,
+                }
+            ],
+            pages_fetched=1,
+            stopped_on_existing=False,
+        ),
+    )
+
+    class FakeRegistry:
+        def classify_array(self, texts):
+            return [
+                ClassificationResult(
+                    text_prepared=texts[0],
+                    text_hash="n" * 64,
+                    score=0.91,
+                    zone="judol",
+                    rule_hit=False,
+                    model_version="test-model",
+                )
+            ]
+
+    monkeypatch.setattr(
+        "app.services.comment_classifier.get_registry",
+        lambda: FakeRegistry(),
+    )
+
+    result = run_patrol_cycle(app)
+
+    assert len(result.notification_plans) == 1
+    assert result.notification_plans[0].comment_ids == ("comment-during-monitoring",)
+    with app.app_context():
+        comment = db.session.get(Comment, "comment-during-monitoring")
+        assert comment is not None
+        assert comment.notification_suppressed is False
 
 
 def test_unchanged_count_skips_comment_api_and_changed_count_is_incremental(
@@ -220,6 +291,7 @@ def test_unchanged_count_skips_comment_api_and_changed_count_is_incremental(
 
     assert result.new_comments == 1
     assert comment_calls == ["video-incremental"]
+    assert len(result.notification_plans) == 1
     with app.app_context():
         monitored = db.session.query(MonitoredVideo).one()
         assert monitored.last_comment_count == 3
